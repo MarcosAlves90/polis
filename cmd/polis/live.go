@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/MarcosAlves90/polis/v6/internal/commandexec"
@@ -25,6 +24,10 @@ const (
 	liveSinkQueueSize = 256
 	liveSinkCloseWait = 200 * time.Millisecond
 )
+
+// Serializes numbering and enqueueing JSON records across the CLI's progress
+// and live producers. The real stderr is only touched by a delivery worker.
+var livePublishMu sync.Mutex
 
 var liveContext struct {
 	sync.Mutex
@@ -85,31 +88,30 @@ func streamingRequested(args []string) bool {
 	return false
 }
 
-// liveReporter is presentation-only. It emits correlated JSON Lines on stderr
-// and, when requested, to a new external events file. It never writes to the
-// command's stdout or to POLIS evidence, manifests or retained artifacts.
 type liveDelivery struct {
 	line string
 	text string
 }
 
-// liveReporter is presentation-only. Records are annotated and queued without
-// waiting on a sink; a single delivery worker owns all sink writes so a slow or
-// blocked stderr/events-file writer cannot delay validation or gate callbacks.
+// liveReporter is presentation-only. The CLI enqueues stderr records on its
+// shared presentation writer and file records on a separate bounded queue.
+// A direct reporter (without the CLI writer) also uses its worker for stderr.
+// A slow or blocked sink cannot delay validation or gate callbacks.
 type liveReporter struct {
-	enabled    bool
-	format     string
-	runID      string
-	errOut     io.Writer
-	events     *os.File
-	mu         sync.Mutex
-	emitMu     sync.Mutex
-	deliveryMu sync.Mutex
-	commands   map[string]spec.CommandSpec
-	closed     bool
-	abandoned  atomic.Bool
-	sink       chan liveDelivery
-	sinkDone   chan struct{}
+	presentation *queuedPresentationWriter
+	enabled      bool
+	format       string
+	runID        string
+	errOut       io.Writer
+	events       *os.File
+	mu           sync.Mutex
+	emitMu       sync.Mutex
+	commands     map[string]spec.CommandSpec
+	closed       bool
+	abandoned    bool
+	sink         chan liveDelivery
+	sinkDone     chan struct{}
+	closeOnce    sync.Once
 }
 
 func newLiveReporter(enabled bool, format, eventsFile, repoRoot string, errOut io.Writer) (*liveReporter, error) {
@@ -128,6 +130,9 @@ func newLiveReporter(enabled bool, format, eventsFile, repoRoot string, errOut i
 			return nil, errors.New("--events-file requires --stream-output")
 		}
 		return ready()
+	}
+	if w, ok := errOut.(*commandProgressWriter); ok {
+		reporter.presentation, _ = w.out.(*queuedPresentationWriter)
 	}
 	reporter.runID = liveRunID()
 	if eventsFile == "" {
@@ -200,29 +205,20 @@ func (r *liveReporter) Close() {
 	if r == nil {
 		return
 	}
-	r.mu.Lock()
-	if r.closed {
+	r.closeOnce.Do(func() {
+		r.mu.Lock()
+		r.closed = true
+		close(r.sink)
 		r.mu.Unlock()
-		return
-	}
-	r.closed = true
-	close(r.sink)
-	r.mu.Unlock()
-	select {
-	case <-r.sinkDone:
-		return
-	case <-time.After(liveSinkCloseWait):
-	}
-	// Setting the flag while holding the delivery lock prevents a worker that
-	// has not started its next write from doing so after Close returns. If a
-	// write is already in flight, the bounded wait above has expired and that
-	// write is allowed to finish before the worker observes the flag.
-	if r.deliveryMu.TryLock() {
-		r.abandoned.Store(true)
-		r.deliveryMu.Unlock()
-		return
-	}
-	r.abandoned.Store(true)
+
+		select {
+		case <-r.sinkDone:
+		case <-time.After(liveSinkCloseWait):
+			r.mu.Lock()
+			r.abandoned = true
+			r.mu.Unlock()
+		}
+	})
 }
 
 func (r *liveReporter) offer(delivery liveDelivery) bool {
@@ -230,6 +226,16 @@ func (r *liveReporter) offer(delivery liveDelivery) bool {
 	defer r.mu.Unlock()
 	if r.closed {
 		return false
+	}
+	if r.presentation != nil {
+		if r.format == "json" {
+			_, _ = io.WriteString(r.presentation, delivery.line)
+		} else if delivery.text != "" {
+			_, _ = io.WriteString(r.presentation, delivery.text)
+		}
+		if r.events == nil {
+			return true
+		}
 	}
 	select {
 	case r.sink <- delivery:
@@ -239,30 +245,35 @@ func (r *liveReporter) offer(delivery liveDelivery) bool {
 	}
 }
 
-func (r *liveReporter) sinkAbandoned() bool {
-	return r.abandoned.Load()
+// claimWrite defines the shutdown boundary. A claimed write may complete
+// after Close if the destination blocks; io.Writer does not support
+// cancellation. Each transport claims separately so a stalled stderr write
+// cannot forward that record to the events file after abandonment.
+func (r *liveReporter) claimWrite() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return !r.abandoned
 }
 
 func (r *liveReporter) deliver() {
 	defer close(r.sinkDone)
+	if r.events != nil {
+		defer r.events.Close()
+	}
 	for delivery := range r.sink {
-		r.deliveryMu.Lock()
-		if r.sinkAbandoned() {
-			r.deliveryMu.Unlock()
+		if !r.claimWrite() {
 			continue
 		}
-		if r.format == "json" {
-			_, _ = io.WriteString(r.errOut, delivery.line)
-		} else if delivery.text != "" {
-			_, _ = io.WriteString(r.errOut, delivery.text)
+		if r.presentation == nil {
+			if r.format == "json" {
+				_, _ = io.WriteString(r.errOut, delivery.line)
+			} else if delivery.text != "" {
+				_, _ = io.WriteString(r.errOut, delivery.text)
+			}
 		}
-		if r.events != nil && !r.sinkAbandoned() {
+		if r.events != nil && r.claimWrite() {
 			_, _ = io.WriteString(r.events, delivery.line)
 		}
-		r.deliveryMu.Unlock()
-	}
-	if r.events != nil {
-		_ = r.events.Close()
 	}
 }
 
@@ -393,6 +404,10 @@ func (r *liveReporter) emit(record map[string]any, text string) {
 	}
 	r.emitMu.Lock()
 	defer r.emitMu.Unlock()
+	if r.presentation != nil {
+		livePublishMu.Lock()
+		defer livePublishMu.Unlock()
+	}
 	annotateLiveRecord(record)
 	var line strings.Builder
 	writeJSON(&line, record)

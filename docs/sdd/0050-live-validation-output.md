@@ -35,6 +35,10 @@ after that proof; the immutable tests were not changed.
 3. **Fail-safe observer.** A 64-entry queue, 16 KiB chunks, and non-blocking
    offers prevent a chatty child or slow observer from blocking validation.
    Dropped chunks/bytes and observer errors are accounted but never fail a gate.
+   The CLI delivery queues are also bounded and drop pending records when
+   their drain deadline expires. A write already claimed can finish later:
+   an arbitrary `io.Writer` has no cancellation contract. Abandonment stops
+   the worker from claiming more writes; it does not wait on a stalled sink.
 4. **Authentic attribution.** Each output chunk carries the owning gate, stream,
    per-stream chunk sequence, timing, encoding, and drop/truncation counters.
    Stage records use the real validation stages actually entered. Completed gate
@@ -47,7 +51,7 @@ after that proof; the immutable tests were not changed.
    presentation.
 6. **Separate transports.** Final text/JSON stays on stdout. Live JSON Lines or
    sanitized `POLIS STAGE:` / `POLIS LIVE:` / `POLIS RESULT:` text stays on
-   stderr. Optional `--events-file` mirrors the JSON Lines to a new regular
+   stderr. Optional `--events-file` copies live records (subject to backpressure) to a new regular
    non-symlink file outside the target worktree, created with `0600` and never
    overwritten. Path errors fail with usage code 2 before commands execute;
    later write errors affect only the optional log.

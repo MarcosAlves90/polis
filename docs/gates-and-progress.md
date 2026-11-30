@@ -55,7 +55,12 @@ event stream. `data` is sanitized UTF-8 text escaped by JSON encoding, never a
 raw terminal byte stream. `truncated`, `dropped_chunks`, and `dropped_bytes`
 account for the bounded 16 KiB chunk queue. Observer write failures are counted
 but never change PASS/FAIL/BLOCKED, never block the child, and never enter
-checksummed evidence. A `result` record reports the actual observed status;
+checksummed evidence. Presentation queues can also drop entire records when a
+destination is congested. Shutdown allows up to 200 ms per delivery queue for
+draining; after that, pending writes are discarded. A write already claimed
+by the worker may finish later if the destination cannot cancel it. Use the
+final command result, not the presence or absence of live records, for the
+validation outcome. A `result` record reports the actual observed status;
 `PASS` on one gate never claims final workflow success. Stages use the real
 command stage names, for example `red_green_regression`,
 `isolated_target_preparation`, `project_gate_execution`,
@@ -73,7 +78,7 @@ in JSON mode.
 For agent hosts that only return command output at process exit, add
 `--events-file /outside/live.jsonl`. The file must be a new regular non-symlink
 file outside the resolved target worktree, is created with `0600` permissions,
-and mirrors the same JSON Lines regardless of `--format`. Invalid paths fail
+and records the live JSON Lines regardless of `--format`, subject to delivery limits. Invalid paths fail
 with usage exit 2 before commands execute; later write errors affect only the
 optional log. Raw subprocess output can contain credentials or other secrets
 and is **not redacted**. Treat both stderr captures and the events file as
