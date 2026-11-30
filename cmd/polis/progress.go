@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/MarcosAlves90/polis/v6/internal/policyexec"
@@ -11,9 +14,104 @@ import (
 	"github.com/MarcosAlves90/polis/v6/spec"
 )
 
+const (
+	presentationCloseWait  = 200 * time.Millisecond
+	presentationQueueLimit = 1 << 20
+)
+
+var errPresentationQueueFull = errors.New("presentation output queue is full")
+
 type commandProgress struct {
 	action string
 	why    string
+}
+
+// queuedPresentationWriter owns every write to the CLI stderr destination.
+// Callers only append bytes to an in-memory queue, so a blocked destination
+// cannot stall validation callbacks or the live sink dispatcher. A single
+// delivery goroutine writes to the underlying destination, preserving order
+// and preventing concurrent mutation of writers such as bytes.Buffer.
+type queuedPresentationWriter struct {
+	out       io.Writer
+	mu        sync.Mutex
+	pending   bytes.Buffer
+	wake      chan struct{}
+	done      chan struct{}
+	closed    bool
+	abandoned bool
+	closeOnce sync.Once
+}
+
+func newQueuedPresentationWriter(out io.Writer) *queuedPresentationWriter {
+	q := &queuedPresentationWriter{out: out, wake: make(chan struct{}, 1), done: make(chan struct{})}
+	go q.deliver()
+	return q
+}
+
+func (q *queuedPresentationWriter) Write(p []byte) (int, error) {
+	q.mu.Lock()
+	if q.closed {
+		q.mu.Unlock()
+		return 0, io.ErrClosedPipe
+	}
+	if len(p) > presentationQueueLimit-q.pending.Len() {
+		q.mu.Unlock()
+		return 0, errPresentationQueueFull
+	}
+	_, _ = q.pending.Write(p)
+	select {
+	case q.wake <- struct{}{}:
+	default:
+	}
+	q.mu.Unlock()
+	return len(p), nil
+}
+
+func (q *queuedPresentationWriter) deliver() {
+	defer close(q.done)
+	for range q.wake {
+		for {
+			q.mu.Lock()
+			if q.abandoned {
+				q.mu.Unlock()
+				return
+			}
+			if q.pending.Len() == 0 {
+				closed := q.closed
+				q.mu.Unlock()
+				if closed {
+					return
+				}
+				break
+			}
+			chunk := append([]byte(nil), q.pending.Bytes()...)
+			q.pending.Reset()
+			// Claim this batch before releasing the lock. A write to an
+			// arbitrary io.Writer cannot be interrupted once claimed.
+			q.mu.Unlock()
+			_, _ = q.out.Write(chunk)
+		}
+	}
+}
+
+func (q *queuedPresentationWriter) Close() {
+	q.closeOnce.Do(func() {
+		q.mu.Lock()
+		q.closed = true
+		q.mu.Unlock()
+		select {
+		case q.wake <- struct{}{}:
+		default:
+		}
+		select {
+		case <-q.done:
+		case <-time.After(presentationCloseWait):
+			q.mu.Lock()
+			q.abandoned = true
+			q.pending = bytes.Buffer{}
+			q.mu.Unlock()
+		}
+	})
 }
 
 var commandProgressByName = map[string]commandProgress{
@@ -36,12 +134,31 @@ var commandProgressByName = map[string]commandProgress{
 	"export":              {action: "export a self-contained POLIS runtime bundle", why: "offline consumers need the runtime and required resources packaged together"},
 }
 
+func writeProgressJSON(w io.Writer, record map[string]any) {
+	// Only lock around writes that are known to enqueue without touching the
+	// destination. Ordinary mode writes synchronously as it always did.
+	async := false
+	switch sink := w.(type) {
+	case *queuedPresentationWriter:
+		async = true
+	case *commandProgressWriter:
+		_, async = sink.out.(*queuedPresentationWriter)
+	}
+	if async {
+		livePublishMu.Lock()
+		defer livePublishMu.Unlock()
+	}
+	annotateLiveRecord(record)
+	writeJSON(w, record)
+}
+
 func writeProgress(w io.Writer, format, action, why string) {
 	if w == nil {
 		return
 	}
 	if format == "json" {
-		writeJSON(w, map[string]any{"type": "progress", "action": action, "why": why})
+		record := map[string]any{"type": "progress", "action": action, "why": why}
+		writeProgressJSON(w, record)
 		return
 	}
 	fmt.Fprintf(w, "POLIS PROGRESS: action=%q why=%q\n", action, why)
@@ -58,7 +175,7 @@ func progressLifecycleEvent(w io.Writer, format, event, scope, id, action, why, 
 			record["status"] = status
 			record["duration_ms"] = durationMS
 		}
-		writeJSON(w, record)
+		writeProgressJSON(w, record)
 		return
 	}
 	if event == "completed" {
