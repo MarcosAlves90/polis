@@ -73,7 +73,8 @@ relying on elapsed-time comparisons. The race detector covers both seams.
   across three disjoint package shards: CLI, consumer apply, and everything
   else (including producer build). The selector uses the runner's actual
   `go list ./...`, so new packages are included automatically. The stable
-  `Test (windows-latest)` check is green only if all shards pass.
+  `Test (windows-latest)` check requires a successful result from each of the three independent jobs;
+  a missing, skipped, cancelled, or failed shard cannot satisfy it.
 - All three operating systems run `doctor` from the native binary just built.
   GitGuardian remains a separate repository check. Test caching does not replace
   executing the suites.

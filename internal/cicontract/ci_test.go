@@ -19,6 +19,11 @@ func TestCIWorkflowContract(t *testing.T) {
 		t.Fatalf("read CI workflow: %v", err)
 	}
 	workflow := string(content)
+	shardPath := filepath.Join(root, ".github", "workflows", "windows-tests.yml")
+	shardContent, err := os.ReadFile(shardPath)
+	if err != nil {
+		t.Fatalf("read Windows workflow: %v", err)
+	}
 
 	requiredFragments := []string{
 		"name: CI",
@@ -38,14 +43,17 @@ func TestCIWorkflowContract(t *testing.T) {
 		"gofmt -l .",
 		`go build -trimpath -o "$binary" ./cmd/polis`,
 		`"$binary" doctor`,
-		"go build -trimpath -o $binary ./cmd/polis",
-		"& $binary doctor",
-		"shard: [cli, apply, remaining]",
-		`bash scripts/ci-windows-packages.sh "$WINDOWS_SHARD"`,
-		`go test -count=1 -timeout=15m "${packages[@]}"`,
 		"name: Test (windows-latest)",
-		"needs: windows-shards",
-		`if [[ "$WINDOWS_RESULT" != success ]]; then`,
+		"  windows-remaining:\n    name: ",
+		"  windows-apply:\n    name: ",
+		"  windows-cli:\n    name: ",
+		"needs: [windows-cli, windows-apply, windows-remaining]",
+		"if: ${{ always() }}",
+		"${{ needs.windows-cli.result }}",
+		"${{ needs.windows-apply.result }}",
+		"${{ needs.windows-remaining.result }}",
+		"runs-on: ubuntu-latest",
+		`[[ "$CLI_RESULT" == success && "$APPLY_RESULT" == success && "$REMAINING_RESULT" == success ]]`,
 		"threshold=80.0",
 		"if (!(pct > threshold)) exit 43",
 	}
@@ -55,6 +63,33 @@ func TestCIWorkflowContract(t *testing.T) {
 		}
 	}
 
+	for _, fragment := range []string{
+		"workflow_call:",
+		"runs-on: windows-latest",
+		"shard:",
+		"${{ inputs.shard }}",
+		"if: inputs.shard == 'remaining'",
+		"go build -trimpath -o $binary ./cmd/polis",
+		"& $binary doctor",
+		`bash scripts/ci-windows-packages.sh "$WINDOWS_SHARD"`,
+		`go test -count=1 -timeout=15m "${packages[@]}"`,
+	} {
+		if !strings.Contains(string(shardContent), fragment) {
+			t.Errorf("Windows workflow missing required fragment %q", fragment)
+		}
+	}
+	for _, step := range []string{"cli", "apply", "remaining"} {
+		if !strings.Contains(workflow, "with:\n      shard: "+step+"\n") {
+			t.Errorf("CI workflow does not invoke Windows shard %q", step)
+		}
+	}
+	for _, content := range []string{workflow, string(shardContent)} {
+		assertWorkflowActionSafety(t, content)
+	}
+}
+
+func assertWorkflowActionSafety(t *testing.T, workflow string) {
+	t.Helper()
 	if !regexp.MustCompile(`actions/checkout@[0-9a-f]{40}`).MatchString(workflow) {
 		t.Error("actions/checkout must be pinned to a full commit SHA")
 	}
@@ -120,5 +155,41 @@ func TestWindowsShardPackagePartition(t *testing.T) {
 	slices.Sort(sharded)
 	if !slices.Equal(all, sharded) {
 		t.Fatalf("Windows shard union must equal the full suite, without duplicates:\nfull: %v\nshards: %v", all, sharded)
+	}
+}
+
+func TestWindowsAggregateRejectsMissingOrNonSuccess(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("aggregate runs in Bash on an Ubuntu runner")
+	}
+	path := filepath.Join(repositoryRoot(t), ".github", "workflows", "ci.yml")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, aggregate, ok := strings.Cut(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n  windows-result:\n")
+	if !ok {
+		t.Fatal("missing Windows aggregate")
+	}
+	aggregate, _, _ = strings.Cut(aggregate, "\n  quality:\n")
+	_, shell, ok := strings.Cut(aggregate, "        run: |\n")
+	if !ok {
+		t.Fatal("missing aggregate Bash script")
+	}
+	assertStatus := func(wantSuccess bool, values []string) {
+		t.Helper()
+		cmd := exec.Command("bash", "-e", "-o", "pipefail", "-c", shell)
+		cmd.Env = append(os.Environ(), "CLI_RESULT="+values[0], "APPLY_RESULT="+values[1], "REMAINING_RESULT="+values[2])
+		if output, err := cmd.CombinedOutput(); (err == nil) != wantSuccess {
+			t.Fatalf("status %+v: success=%v, want %v; %v\n%s", values, err == nil, wantSuccess, err, output)
+		}
+	}
+	assertStatus(true, []string{"success", "success", "success"})
+	for i := 0; i < 3; i++ {
+		for _, bad := range []string{"failure", "cancelled", "skipped", ""} {
+			values := []string{"success", "success", "success"}
+			values[i] = bad
+			assertStatus(false, values)
+		}
 	}
 }

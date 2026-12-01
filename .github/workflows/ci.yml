@@ -91,53 +91,27 @@ jobs:
           go build -trimpath -o "$binary" ./cmd/polis
           "$binary" doctor
 
-  windows-shards:
-    name: Windows tests (${{ matrix.shard }})
-    runs-on: windows-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [cli, apply, remaining]
+  windows-cli:
+    name: Windows CLI
+    uses: ./.github/workflows/windows-tests.yml
+    with:
+      shard: cli
 
-    steps:
-      - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
+  windows-apply:
+    name: Windows consumer apply
+    uses: ./.github/workflows/windows-tests.yml
+    with:
+      shard: apply
 
-      - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version-file: go.mod
-          cache: false
-
-      - name: Test Windows packages
-        shell: bash
-        env:
-          WINDOWS_SHARD: ${{ matrix.shard }}
-        run: |
-          set -euo pipefail
-          selected="$(bash scripts/ci-windows-packages.sh "$WINDOWS_SHARD")"
-          packages=()
-          while IFS= read -r pkg; do packages+=("$pkg"); done <<< "$selected"
-          printf 'Windows shard %s: %s package(s)\n' "$WINDOWS_SHARD" "${#packages[@]}"
-          printf '  %s\n' "${packages[@]}"
-          go test -count=1 -timeout=15m "${packages[@]}"
-
-      - name: Build and smoke-test the Windows CLI
-        if: matrix.shard == 'remaining'
-        shell: pwsh
-        run: |
-          $binary = Join-Path $env:RUNNER_TEMP 'polis.exe'
-          go build -trimpath -o $binary ./cmd/polis
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $binary doctor
-          exit $LASTEXITCODE
+  windows-remaining:
+    name: Windows remaining packages
+    uses: ./.github/workflows/windows-tests.yml
+    with:
+      shard: remaining
 
   windows-result:
     name: Test (windows-latest)
-    needs: windows-shards
+    needs: [windows-cli, windows-apply, windows-remaining]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -145,12 +119,12 @@ jobs:
       - name: Require every Windows shard to pass
         shell: bash
         env:
-          WINDOWS_RESULT: ${{ needs.windows-shards.result }}
+          CLI_RESULT: ${{ needs.windows-cli.result }}
+          APPLY_RESULT: ${{ needs.windows-apply.result }}
+          REMAINING_RESULT: ${{ needs.windows-remaining.result }}
         run: |
-          if [[ "$WINDOWS_RESULT" != success ]]; then
-            printf 'Windows shard aggregate: %s\n' "$WINDOWS_RESULT"
-            exit 1
-          fi
+          printf 'Windows shard results: cli=%s apply=%s remaining=%s\n' "$CLI_RESULT" "$APPLY_RESULT" "$REMAINING_RESULT"
+          [[ "$CLI_RESULT" == success && "$APPLY_RESULT" == success && "$REMAINING_RESULT" == success ]]
 
   quality:
     name: Quality gates

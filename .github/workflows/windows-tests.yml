@@ -1,0 +1,53 @@
+name: POLIS Windows shard
+
+on:
+  workflow_call:
+    inputs:
+      shard:
+        description: Windows package partition to execute
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Native Windows tests
+    runs-on: windows-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Test Windows packages
+        shell: bash
+        env:
+          WINDOWS_SHARD: ${{ inputs.shard }}
+        run: |
+          set -euo pipefail
+          selected="$(bash scripts/ci-windows-packages.sh "$WINDOWS_SHARD")"
+          packages=()
+          while IFS= read -r pkg; do packages+=("$pkg"); done <<< "$selected"
+          printf 'Windows shard %s: %s package(s)\n' "$WINDOWS_SHARD" "${#packages[@]}"
+          printf '  %s\n' "${packages[@]}"
+          go test -count=1 -timeout=15m "${packages[@]}"
+
+      - name: Build and smoke-test the Windows CLI
+        if: inputs.shard == 'remaining'
+        shell: pwsh
+        run: |
+          $binary = Join-Path $env:RUNNER_TEMP 'polis.exe'
+          go build -trimpath -o $binary ./cmd/polis
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $binary doctor
+          exit $LASTEXITCODE
