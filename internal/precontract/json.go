@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -18,6 +19,9 @@ func decode(data []byte, target any) error {
 	}
 	if !utf8.Valid(data) {
 		return fmt.Errorf("JSON input must be UTF-8")
+	}
+	if err := checkUnicodeEscapes(data); err != nil {
+		return err
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
@@ -103,4 +107,49 @@ func checkObject(dec *json.Decoder, typ reflect.Type, depth int) error {
 		}
 	}
 	return nil
+}
+
+// encoding/json normalizes lone UTF-16 surrogates to U+FFFD. Inspect raw
+// string escapes before decoding so a malformed string cannot acquire the
+// same canonical identity as a legitimate replacement character.
+func checkUnicodeEscapes(data []byte) error {
+	inString := false
+	for i := 0; i < len(data); i++ {
+		switch data[i] {
+		case '"':
+			inString = !inString
+		case '\\':
+			if !inString || i+1 >= len(data) {
+				continue
+			}
+			if data[i+1] != 'u' {
+				i++ // Ignore escaped quotes and literal backslashes.
+				continue
+			}
+			code, ok := readUnicodeEscape(data[i:])
+			if !ok {
+				return fmt.Errorf("invalid Unicode escape at byte %d", i+1)
+			}
+			switch {
+			case code >= 0xdc00 && code <= 0xdfff:
+				return fmt.Errorf("unpaired low surrogate at byte %d", i+1)
+			case code >= 0xd800 && code <= 0xdbff:
+				low, ok := readUnicodeEscape(data[i+6:])
+				if !ok || low < 0xdc00 || low > 0xdfff {
+					return fmt.Errorf("unpaired high surrogate at byte %d", i+1)
+				}
+				i += 6
+			}
+			i += 5 // Advance past the last consumed hex digit.
+		}
+	}
+	return nil
+}
+
+func readUnicodeEscape(data []byte) (uint64, bool) {
+	if len(data) < 6 || data[0] != '\\' || data[1] != 'u' {
+		return 0, false
+	}
+	code, err := strconv.ParseUint(string(data[2:6]), 16, 16)
+	return code, err == nil
 }

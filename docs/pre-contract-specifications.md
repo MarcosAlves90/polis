@@ -28,7 +28,8 @@ polis spec check --file plan.json --ready --fixtures sample.json --format json
   from `["id","name"]` to `["name","id"]`: planning validation fails with the criterion and check IDs.
   The comparator cannot tell whether an author copied the expected data into the fixture; review its origin.
 - Expected and actual lists may be empty, but must be explicit arrays, not null. Drafts and bundles
-  use exact JSON property names; duplicate keys, aliases, trailing values and unknown versions are
+  use exact JSON property names; duplicate keys, aliases, unpaired Unicode surrogate escapes,
+  trailing values and unknown versions are
   rejected. The two inputs are bounded at 256 KiB each. Scenario, question, fixture and list limits
   are 256. IDs are ASCII letters, numbers, hyphens or underscores, start with a letter, and
   are unique ignoring ASCII case within each namespace. References use their exact spellings.

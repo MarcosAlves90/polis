@@ -149,3 +149,37 @@ func TestReadInputBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestRejectUnpairedUnicodeSurrogates(t *testing.T) {
+	d, fixture := example(t)
+	d.Specification.Objective = "Reviewed replacement: �"
+	clean := CheckReady(d, fixture, Pins{})
+	pins := Pins{clean.SpecificationSHA256, clean.FixtureManifestSHA256}
+	if !pins.Valid() || clean.Readiness != "READY" {
+		t.Fatalf("control document is not ready: %+v", clean)
+	}
+	source, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []string{`\ud800`, `\udfff`, `\ud800\u0041`, `\ud800\ud800`, `\ud800\\udc00`} {
+		raw := bytes.Replace(source, []byte("�"), []byte(invalid), 1)
+		if parsed, err := DecodeDocument(raw); err == nil {
+			t.Errorf("document accepted %q; reviewed_pins=%s", invalid, CheckReady(parsed, fixture, pins).ReviewedPins)
+		}
+		// Replace the array value, keeping the wire key intact.
+		altered := bytes.Replace(fixture, []byte(`["id", "name"]`), []byte(`["`+invalid+`", "name"]`), 1)
+		if bytes.Equal(altered, fixture) {
+			t.Fatal("fixture did not change")
+		}
+		if r := CheckReady(d, altered, Pins{}); r.FixtureTests != "NOT_RUN" || len(r.Diagnostics) != 1 || r.Diagnostics[0].Code != "SPEC_FIXTURE_INPUT_INVALID" {
+			t.Errorf("fixture accepted invalid Unicode %q: %+v", invalid, r)
+		}
+	}
+	for _, valid := range []string{`\ufffd`, `\uFFFD`, `\uD83D\uDE00`, `\\ud800`, `\\\uD83D\uDE00`} {
+		raw := bytes.Replace(source, []byte("�"), []byte(valid), 1)
+		if _, err := DecodeDocument(raw); err != nil {
+			t.Errorf("document rejected valid Unicode/escape %q: %v", valid, err)
+		}
+	}
+}
