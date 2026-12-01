@@ -31,7 +31,12 @@ func TestDefectRedGreenBuildVerifyApply(t *testing.T) {
 
 func buildDefectFixture(t *testing.T) defectFixture {
 	t.Helper()
-	repo := createDefectRepository(t)
+	return buildDefectFixtureWithPolicy(t, policyBytes(t))
+}
+
+func buildDefectFixtureWithPolicy(t *testing.T, policy []byte) defectFixture {
+	t.Helper()
+	repo := createDefectRepository(t, policy)
 	contractPath := writeDefectContract(t, repo)
 	writeDefectRegressionTest(t, repo)
 	redPath := filepath.Join(t.TempDir(), "red.patch")
@@ -48,14 +53,14 @@ func buildDefectFixture(t *testing.T) defectFixture {
 	return defectFixture{repo: repo, contractPath: contractPath, redPath: redPath, built: built}
 }
 
-func createDefectRepository(t *testing.T) string {
+func createDefectRepository(t *testing.T, policy []byte) string {
 	t.Helper()
 	repo := filepath.Join(t.TempDir(), "repo")
 	if err := os.MkdirAll(filepath.Join(repo, ".polis"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	git(t, repo, "init", "-q")
-	writeFixtureFile(t, filepath.Join(repo, ".polis", "policy.json"), policyBytes(t))
+	writeFixtureFile(t, filepath.Join(repo, ".polis", "policy.json"), policy)
 	writeFixtureFile(t, filepath.Join(repo, ".polis", "coverage.out"), []byte("mode: set\nexample.com/polisfixture/calc.go:1.1,1.2 1 1\n"))
 	writeFixtureFile(t, filepath.Join(repo, "go.mod"), []byte("module example.com/defect\n\ngo 1.23\n"))
 	writeFixtureFile(t, filepath.Join(repo, "calc.go"), []byte("package defect\nfunc Double(n int) int { return n }\n"))

@@ -324,3 +324,17 @@ repeated for `apply`, is never inherited from preflight, and visibly reports eve
 waived guarantee. It does not bypass package integrity, dirty-state rejection,
 patch conflicts, scope, complete target/project validation, or transactional
 post-apply verification.
+
+### Consumer gate workers
+
+`polis preflight --jobs 2 --repo /path/to/consumer /outside/artifact.polis` opts
+into two workers for the packaged Project Policy. Use the same flag independently
+on `polis apply` when authorized. The default is one worker, and valid explicit
+values are 1–16. Preflight does not authorize apply or supply reusable proof.
+
+Declare only audited, independent command gates `parallel_safe` in the effective
+policy before locking the Change Contract. Commands sharing outputs or resources
+are not independent. Check dependencies and declared eligibility with `polis plan`
+against that same policy; a worker bound does not guarantee overlap. Coverage
+remains exclusive, and regression replay, target proof and transaction checks
+are unchanged. This does not change concurrency inside an individual command.

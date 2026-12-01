@@ -67,7 +67,9 @@ disabled, and duplicate IDs and never infers safety from a name or category.
 This is a fail-closed additive declaration, not proof that the command is safe:
 review shared files, ports, caches, credentials, toolchains, and report
 ownership before opting in. Coverage stays exclusive, prerequisites stay
-ordered, and the jobs bound is validated at 1..16.
+ordered, and the jobs bound is validated at 1..16. The default is one worker.
+A consumer can pass `--jobs` separately to `preflight` and `apply`; each uses
+the packaged policy and runs fresh validation.
 
 Plan text and JSON report the same declared concurrency summary: eligible and
 exclusive gates with reason codes, dependency-aware overlap groups, and

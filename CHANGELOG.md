@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Add optional `--jobs 1..16` to `polis preflight` and `polis apply` for independent, explicitly parallel-safe project gates. Both commands remain serial by default and independently execute the same required proof and checks.
 - Add optional `polis spec check` for authoring and validating [pre-contract specifications](docs/pre-contract-specifications.md) offline, without a Git checkout or Project Policy. Ready checks validate requirement traceability, blocking questions, and declared checks against independent fixtures. Separate digests support manual adoption into the existing Change Contract workflow; planning results are not implementation proof.
 - Add explicit `--stream-output` live validation events to `polis gates`, `polis workspace validate`, and `polis build`: bounded sanitized stdout/stderr chunks, real stage transitions, and immediate gate results are written to stderr as `polis-live-v1` JSON Lines with `--format json`, or as `POLIS STAGE:`/`POLIS LIVE:`/`POLIS RESULT:` text lines otherwise. Final stdout results, evidence, manifests, and packages are unchanged.
 - Add optional `--events-file` for agent hosts that buffer stderr: a new 0600 regular non-symlink file outside the target worktree mirrors the JSON Lines, with fail-closed path checks and presentation-only write-error handling. Raw command output is not redacted; documented usage requires a trusted consumer and cleanup.
