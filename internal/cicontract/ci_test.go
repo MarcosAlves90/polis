@@ -2,8 +2,11 @@ package cicontract
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -27,14 +30,22 @@ func TestCIWorkflowContract(t *testing.T) {
 		"macos-latest",
 		"windows-latest",
 		"go-version-file: go.mod",
-		"go test ./...",
-		"go test -race ./...",
-		"go test -coverpkg=./... ./... -coverprofile=\"$RUNNER_TEMP/coverage.out\"",
+		"go test -count=1 ./... -timeout=15m",
+		"go test -count=1 -timeout=15m -race ./...",
+		"go test -count=1 -timeout=15m -coverpkg=./... ./... -coverprofile=\"$RUNNER_TEMP/coverage.out\"",
 		"go vet ./...",
 		"go mod verify",
 		"gofmt -l .",
-		"go build -trimpath ./cmd/polis",
-		"go run ./cmd/polis doctor",
+		`go build -trimpath -o "$binary" ./cmd/polis`,
+		`"$binary" doctor`,
+		"go build -trimpath -o $binary ./cmd/polis",
+		"& $binary doctor",
+		"shard: [cli, apply, remaining]",
+		`bash scripts/ci-windows-packages.sh "$WINDOWS_SHARD"`,
+		`go test -count=1 -timeout=15m "${packages[@]}"`,
+		"name: Test (windows-latest)",
+		"needs: windows-shards",
+		`if [[ "$WINDOWS_RESULT" != success ]]; then`,
 		"threshold=80.0",
 		"if (!(pct > threshold)) exit 43",
 	}
@@ -49,6 +60,11 @@ func TestCIWorkflowContract(t *testing.T) {
 	}
 	if !regexp.MustCompile(`actions/setup-go@[0-9a-f]{40}`).MatchString(workflow) {
 		t.Error("actions/setup-go must be pinned to a full commit SHA")
+	}
+	for _, forbidden := range []string{"go run ./cmd/polis doctor", "scripts/test-fast.sh"} {
+		if strings.Contains(workflow, forbidden) {
+			t.Errorf("CI uses an incomplete or duplicate validation path: %s", forbidden)
+		}
 	}
 	if strings.Contains(workflow, "permissions: write-all") {
 		t.Error("CI must not request write-all permissions")
@@ -70,5 +86,39 @@ func repositoryRoot(t *testing.T) string {
 			t.Fatal("repository root containing go.mod not found")
 		}
 		dir = parent
+	}
+}
+
+// Use Windows build tags even on a Unix host, without executing Windows binaries.
+// The Windows jobs exercise the same selector natively through Git Bash.
+func TestWindowsShardPackagePartition(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("native Windows process runs the selector through GitHub Actions")
+	}
+	root := repositoryRoot(t)
+	run := func(program string, args ...string) []string {
+		t.Helper()
+		cmd := exec.Command(program, args...)
+		cmd.Dir = root
+		cmd.Env = append(os.Environ(), "GOOS=windows", "GOARCH=amd64", "CGO_ENABLED=0")
+		raw, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%s %v: %v", program, args, err)
+		}
+		return strings.Fields(string(raw))
+	}
+	all := run("go", "list", "./...")
+	var sharded []string
+	for _, shard := range []string{"cli", "apply", "remaining"} {
+		packages := run("bash", "scripts/ci-windows-packages.sh", shard)
+		if len(packages) == 0 {
+			t.Fatalf("no packages in %s shard", shard)
+		}
+		sharded = append(sharded, packages...)
+	}
+	slices.Sort(all)
+	slices.Sort(sharded)
+	if !slices.Equal(all, sharded) {
+		t.Fatalf("Windows shard union must equal the full suite, without duplicates:\nfull: %v\nshards: %v", all, sharded)
 	}
 }

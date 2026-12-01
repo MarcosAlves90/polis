@@ -63,3 +63,26 @@ tests coordinate real child processes through external start/release files,
 proving overlap, the concurrency bound, exclusive unsafe gates, prerequisite
 completion, unrelated outcomes after failure and stable evidence order without
 relying on elapsed-time comparisons. The race detector covers both seams.
+
+## GitHub CI
+
+- Linux runs the full functional suite once with project-wide coverage and the
+  existing strict line-coverage threshold (>80%). The independent Quality gates
+  job still checks formatting, vet, module integrity, and the full race suite.
+- macOS runs the full uninstrumented suite. Windows runs the same native suite
+  across three disjoint package shards: CLI, consumer apply, and everything
+  else (including producer build). The selector uses the runner's actual
+  `go list ./...`, so new packages are included automatically. The stable
+  `Test (windows-latest)` check is green only if all shards pass.
+- All three operating systems run `doctor` from the native binary just built.
+  GitGuardian remains a separate repository check. Test caching does not replace
+  executing the suites.
+
+The [initial Windows baseline](https://github.com/MarcosAlves90/polis/actions/runs/46557089938/job/142334788324)
+spent 536 seconds in `go test`, versus 49 seconds setting up Go and 10 seconds
+building and running the CLI. Consumer apply, CLI, and producer build were the
+longest Go packages in that run (371, 357, and 301 seconds, respectively). Those
+package times overlap. Sharding aims to reduce elapsed time by giving these
+suites separate runners; it does not reduce the number of Windows tests or
+guarantee savings in runner minutes. This does not change consumer gate
+execution, the POLIS policy, or any release workflow.
