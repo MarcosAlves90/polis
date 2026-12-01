@@ -310,6 +310,40 @@ Do not use:
 ```
 <!-- /command-help -->
 
+### spec
+
+<!-- command-help: spec -->
+```text
+Usage:
+  polis spec check --file <spec-v1.json> [--ready] [--fixtures <fixtures-v1.json>] [--format text|json]
+Purpose:
+  check an optional standalone pre-contract specification without running implementation proof
+When to use:
+  Author early requirements and validate planning fixtures before choosing scope or proof commands.
+Prerequisites:
+  A runnable POLIS binary; no Git worktree, Project Policy, network, or credentials needed.
+Required inputs:
+  --file selects the v1 specification; supply --fixtures when ready checks reference fixture data.
+Workflow:
+  Check JSON shape when drafting. Use --ready to validate traceability, unresolved questions,
+  and declared fixture checks. Review both digests independently before manual adoption.
+Reads/writes:
+  Reads only explicit bounded local files. Writes only output streams; runs no commands or tests
+  against implementation code. Logical fixture IDs never resolve to file paths.
+Options/defaults:
+  Text by default; --format json separates readiness, fixture, implementation and reviewed-pin status.
+  Supply --specification-sha256 and --fixture-manifest-sha256 together with --ready to compare both pins.
+Outcomes:
+  0: DRAFT or READY, depending on flags. Implementation tests are always NOT_RUN.
+  2: invalid usage. 3: invalid document or unreadable input. 6: readiness or reviewed pins failed.
+Examples:
+  polis spec check --file plan.json
+  polis spec check --file plan.json --ready --fixtures sample.json --format json
+Do not use:
+  READY or matching digests as implementation evidence, review attribution, or authorization.
+```
+<!-- /command-help -->
+
 ### start
 
 <!-- command-help: start -->

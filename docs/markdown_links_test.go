@@ -46,8 +46,8 @@ func TestUsageIndexLinksReferencePages(t *testing.T) {
 	if err != nil {
 		t.Fatalf("canonical command source docs/commands.md: %v", err)
 	}
-	if got := strings.Count(string(commands), "<!-- command-help: "); got != 18 {
-		t.Fatalf("canonical command-help block count=%d want=18", got)
+	if got := strings.Count(string(commands), "<!-- command-help: "); got != len(CommandHelpEntries()) {
+		t.Fatalf("canonical command-help block count=%d want=%d", got, len(CommandHelpEntries()))
 	}
 }
 
@@ -63,6 +63,7 @@ func TestAffectedMarkdownLinksResolve(t *testing.T) {
 		"docs/commands.md",
 		"docs/policy-and-validation.md",
 		"docs/development-proof.md",
+		"docs/pre-contract-specifications.md",
 		"docs/retention.md",
 		"docs/gates-and-progress.md",
 		"docs/artifact-trust.md",

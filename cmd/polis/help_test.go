@@ -17,7 +17,7 @@ import (
 )
 
 var agentHelpCommands = []string{
-	"help", "doctor", "init", "plan", "gates", "workspace", "start", "implementation-plan", "status",
+	"help", "doctor", "init", "plan", "gates", "workspace", "spec", "start", "implementation-plan", "status",
 	"check-red-scope", "capture-red", "build", "verify", "inspect", "preflight", "apply", "sign", "export",
 }
 
@@ -84,6 +84,7 @@ func TestAgentHelpSafetyAndOptions(t *testing.T) {
 		"plan":                {"--repo", "--policy", "--defer-gate", "--format", "declared concurrency", "does not execute"},
 		"gates":               {"--repo", "--policy", "--contract", "--gate", "--affected", "--jobs", "--environment-id", "--reuse", "--replay", "--inspect-run", "--out-run", "--stream-output", "--events-file", "--format", "not built or verified", "BLOCKED", "parallel_safe", "measured overlap"},
 		"workspace":           {"validate", "status", "--contract", "--out-report", "--jobs", "--report", "--stream-output", "--events-file", "external-locked", "source_snapshot_matches", "report_authenticated=false", "current_validation_established=false", "proof_input_digests_bound=false", "delivery_artifact_built/verified=false", "without a package", "local coding agent", "remote delivery", "presentation-only concurrency report"},
+		"spec":                {"--ready", "--fixtures", "--file", "--format", "--specification-sha256", "--fixture-manifest-sha256", "NOT_RUN"},
 		"start":               {"--repo", "--policy", "--contract", "--out", "clean", "schema-v3", "schema-v5", "no --format"},
 		"implementation-plan": {"--repo", "--policy", "--contract", "--out", "--format", "same plan bytes", "optional"},
 		"status":              {"--repo", "--policy", "--contract", "--implementation-plan", "--regression-patch", "--report", "--package", "--format", "proven", "stale_or_unproven", "missing", "unsigned workspace checkpoint", "not implementation completion"},
