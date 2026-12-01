@@ -18,7 +18,7 @@ func TestCIWorkflowContract(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read CI workflow: %v", err)
 	}
-	workflow := string(content)
+	workflow := normalizeWorkflow(content)
 	shardPath := filepath.Join(root, ".github", "workflows", "windows-tests.yml")
 	shardContent, err := os.ReadFile(shardPath)
 	if err != nil {
@@ -74,7 +74,7 @@ func TestCIWorkflowContract(t *testing.T) {
 		`bash scripts/ci-windows-packages.sh "$WINDOWS_SHARD"`,
 		`go test -count=1 -timeout=15m "${packages[@]}"`,
 	} {
-		if !strings.Contains(string(shardContent), fragment) {
+		if !strings.Contains(normalizeWorkflow(shardContent), fragment) {
 			t.Errorf("Windows workflow missing required fragment %q", fragment)
 		}
 	}
@@ -83,9 +83,15 @@ func TestCIWorkflowContract(t *testing.T) {
 			t.Errorf("CI workflow does not invoke Windows shard %q", step)
 		}
 	}
-	for _, content := range []string{workflow, string(shardContent)} {
+	for _, content := range []string{workflow, normalizeWorkflow(shardContent)} {
 		assertWorkflowActionSafety(t, content)
 	}
+}
+
+// Git for Windows can check out workflow inputs with CRLF. Match commands and
+// indentation without depending on the checkout's newline representation.
+func normalizeWorkflow(raw []byte) string {
+	return strings.ReplaceAll(string(raw), "\r\n", "\n")
 }
 
 func assertWorkflowActionSafety(t *testing.T, workflow string) {
@@ -167,7 +173,7 @@ func TestWindowsAggregateRejectsMissingOrNonSuccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, aggregate, ok := strings.Cut(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n  windows-result:\n")
+	_, aggregate, ok := strings.Cut(normalizeWorkflow(raw), "\n  windows-result:\n")
 	if !ok {
 		t.Fatal("missing Windows aggregate")
 	}
