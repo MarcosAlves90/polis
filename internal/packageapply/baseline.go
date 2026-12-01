@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/MarcosAlves90/polis/v6/internal/policyexec"
 	"os/exec"
 	"strings"
 
@@ -14,6 +13,7 @@ import (
 	"github.com/MarcosAlves90/polis/v6/internal/devlock"
 	"github.com/MarcosAlves90/polis/v6/internal/gitutil"
 	"github.com/MarcosAlves90/polis/v6/internal/packageverify"
+	"github.com/MarcosAlves90/polis/v6/internal/policyexec"
 	"github.com/MarcosAlves90/polis/v6/spec"
 )
 
@@ -38,6 +38,8 @@ const (
 )
 
 type Options struct {
+	// Jobs bounds concurrent eligible project gates. Zero preserves serial execution.
+	Jobs                      int
 	BaselineMode              BaselineMode
 	AllowMissingBaselineProof bool
 	CommitMode                CommitMode

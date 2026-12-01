@@ -13,10 +13,12 @@ import (
 
 	"github.com/MarcosAlves90/polis/v6/internal/packageapply"
 	"github.com/MarcosAlves90/polis/v6/internal/packageverify"
+	"github.com/MarcosAlves90/polis/v6/internal/policyexec"
 	"golang.org/x/term"
 )
 
 type applyCLIOptions struct {
+	jobs                      int
 	repo                      string
 	baselineMode              packageapply.BaselineMode
 	allowMissingBaselineProof bool
@@ -42,6 +44,7 @@ func runApply(args []string, out, errOut io.Writer) int {
 	}
 	writeProgress(errOut, opts.format, "validate and apply the artifact transactionally", "the target tree may be changed only after baseline, scope, and consumer gate checks succeed")
 	result, err := packageapply.ApplyWithOptions(context.Background(), opts.artifact, opts.repo, packageapply.Options{
+		Jobs:                      opts.jobs,
 		BaselineMode:              opts.baselineMode,
 		AllowMissingBaselineProof: opts.allowMissingBaselineProof,
 		CommitMode:                opts.commitMode,
@@ -64,9 +67,14 @@ func parseApplyCLIOptions(args []string, errOut io.Writer) (applyCLIOptions, boo
 	baselineModeValue := fs.String("baseline-mode", string(packageapply.BaselineModeStrict), baselineModeHelp)
 	allowMissingBaselineProof := fs.Bool("allow-missing-baseline-proof", false, overrideBaselineHelp)
 	commitModeValue := fs.String("commit-mode", string(packageapply.CommitModeNone), commitModeHelp)
+	jobs := fs.Int("jobs", 1, "maximum concurrent parallel-safe gates (1..16)")
 	format := fs.String("format", "text", outputFormatHelp)
 	signaturePath, trustedKey := signatureFlags(fs)
 	if err := fs.Parse(args); err != nil {
+		return applyCLIOptions{}, false
+	}
+	if err := policyexec.ValidateJobs(*jobs); err != nil {
+		fmt.Fprintln(errOut, err)
 		return applyCLIOptions{}, false
 	}
 	baselineMode, modeErr := packageapply.ParseBaselineMode(*baselineModeValue)
@@ -82,11 +90,12 @@ func parseApplyCLIOptions(args []string, errOut io.Writer) (applyCLIOptions, boo
 	}
 	valid := fs.NArg() == 1 && validFormat(*format) && validSignaturePair(*signaturePath, *trustedKey) && modeErr == nil && commitModeErr == nil && (!*allowMissingBaselineProof || baselineMode == packageapply.BaselineModePermissive)
 	if !valid {
-		fmt.Fprintln(errOut, "usage: polis apply [--repo <path>] [--baseline-mode strict|compatible|permissive] [--allow-missing-baseline-proof] [--commit-mode none|prompt|auto] [--format text|json] [--signature <file> --trusted-key <pem>] <artifact.polis>")
+		fmt.Fprintln(errOut, "usage: polis apply [--repo <path>] [--baseline-mode strict|compatible|permissive] [--allow-missing-baseline-proof] [--commit-mode none|prompt|auto] [--jobs <1..16>] [--format text|json] [--signature <file> --trusted-key <pem>] <artifact.polis>")
 		return applyCLIOptions{}, false
 	}
 	return applyCLIOptions{
 		repo:                      *repo,
+		jobs:                      *jobs,
 		baselineMode:              baselineMode,
 		allowMissingBaselineProof: *allowMissingBaselineProof,
 		commitMode:                commitMode,

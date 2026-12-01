@@ -686,7 +686,7 @@ Do not use:
 <!-- command-help: preflight -->
 ```text
 Usage:
-  polis preflight [--repo <path>] [--baseline-mode strict|compatible|permissive] [--allow-missing-baseline-proof] [--format text|json] [--signature <file> --trusted-key <pem>] <artifact.polis>
+  polis preflight [--repo <path>] [--baseline-mode strict|compatible|permissive] [--allow-missing-baseline-proof] [--jobs <1..16>] [--format text|json] [--signature <file> --trusted-key <pem>] <artifact.polis>
 Purpose:
   validate an artifact without applying it
 When to use:
@@ -710,6 +710,8 @@ Options/defaults:
   --allow-missing-baseline-proof defaults false; permissive-only explicit waiver for
   unavailable historical proof, reports bypassed guarantees. Never infer authorization.
   --signature/--trusted-key default absent; supply both for independent producer trust.
+  --jobs defaults to 1; only independent command gates marked parallel_safe in the
+  packaged policy may overlap. Dependencies, exclusive coverage and proof are unchanged.
 Outcomes:
   Success (0): review report and obtain authorization for apply; do not assume state stays valid.
   Failure (3): invalid artifact/signature; (5): baseline mismatch; (6): consumer validation
@@ -728,7 +730,7 @@ Do not use:
 <!-- command-help: apply -->
 ```text
 Usage:
-  polis apply [--repo <path>] [--baseline-mode strict|compatible|permissive] [--allow-missing-baseline-proof] [--commit-mode none|prompt|auto] [--format text|json] [--signature <file> --trusted-key <pem>] <artifact.polis>
+  polis apply [--repo <path>] [--baseline-mode strict|compatible|permissive] [--allow-missing-baseline-proof] [--commit-mode none|prompt|auto] [--jobs <1..16>] [--format text|json] [--signature <file> --trusted-key <pem>] <artifact.polis>
 Purpose:
   validate and apply an artifact transactionally
 When to use:
@@ -758,6 +760,8 @@ Options/defaults:
   message/tree; auto explicitly authorizes a local commit without prompting. Both need
   commit metadata; do not choose auto merely because the agent cannot answer a prompt.
   --signature/--trusted-key default absent, required together for independent producer trust.
+  --jobs defaults to 1; only independent command gates marked parallel_safe in the
+  packaged policy may overlap. Dependencies, exclusive coverage and proof are unchanged.
 Outcomes:
   Success (0): inspect target and committed/commit_sha fields; report only actual mutation.
   BLOCKED (4): commit authorization/TTY unavailable or refused; leave state unchanged.

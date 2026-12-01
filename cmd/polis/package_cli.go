@@ -108,9 +108,14 @@ func runPreflight(args []string, out, errOut io.Writer) int {
 	repo := fs.String("repo", ".", targetRepoHelp)
 	baselineModeValue := fs.String("baseline-mode", string(packageapply.BaselineModeStrict), baselineModeHelp)
 	allowMissingBaselineProof := fs.Bool("allow-missing-baseline-proof", false, overrideBaselineHelp)
+	jobs := fs.Int("jobs", 1, "maximum concurrent parallel-safe gates (1..16)")
 	format := fs.String("format", "text", outputFormatHelp)
 	signaturePath, trustedKey := signatureFlags(fs)
 	if err := fs.Parse(args); err != nil {
+		return exitUsage
+	}
+	if err := policyexec.ValidateJobs(*jobs); err != nil {
+		fmt.Fprintln(errOut, err)
 		return exitUsage
 	}
 	baselineMode, modeErr := packageapply.ParseBaselineMode(*baselineModeValue)
@@ -121,7 +126,7 @@ func runPreflight(args []string, out, errOut io.Writer) int {
 		if *allowMissingBaselineProof && baselineMode != packageapply.BaselineModePermissive {
 			fmt.Fprintln(errOut, "--allow-missing-baseline-proof requires --baseline-mode permissive")
 		}
-		fmt.Fprintln(errOut, "usage: polis preflight [--repo <path>] [--baseline-mode strict|compatible|permissive] [--allow-missing-baseline-proof] [--format text|json] [--signature <file> --trusted-key <pem>] <artifact.polis>")
+		fmt.Fprintln(errOut, "usage: polis preflight [--repo <path>] [--baseline-mode strict|compatible|permissive] [--allow-missing-baseline-proof] [--jobs <1..16>] [--format text|json] [--signature <file> --trusted-key <pem>] <artifact.polis>")
 		return exitUsage
 	}
 	artifact := fs.Arg(0)
@@ -134,7 +139,7 @@ func runPreflight(args []string, out, errOut io.Writer) int {
 		return writeFailure(errOut, *format, preflightLabel, exitInvalidArtifact, err)
 	}
 	writeProgress(errOut, *format, "validate the artifact against the target repository", "consumer baseline compatibility, change scope, and required gates must pass before apply is allowed")
-	result, err := packageapply.PreflightWithOptions(context.Background(), artifact, *repo, packageapply.Options{BaselineMode: baselineMode, AllowMissingBaselineProof: *allowMissingBaselineProof, OnGateStart: gateStartProgress(errOut, *format), OnGateComplete: gateCompleteProgress(errOut, *format)})
+	result, err := packageapply.PreflightWithOptions(context.Background(), artifact, *repo, packageapply.Options{Jobs: *jobs, BaselineMode: baselineMode, AllowMissingBaselineProof: *allowMissingBaselineProof, OnGateStart: gateStartProgress(errOut, *format), OnGateComplete: gateCompleteProgress(errOut, *format)})
 	if err != nil {
 		code := exitValidationFailed
 		if errors.Is(err, packageapply.ErrBaselineMismatch) {

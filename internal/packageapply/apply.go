@@ -59,7 +59,18 @@ func Apply(ctx context.Context, artifact, repoPath string) (Result, error) {
 	return ApplyWithOptions(ctx, artifact, repoPath, Options{BaselineMode: BaselineModeStrict})
 }
 
+func consumerJobs(jobs int) (int, error) {
+	if jobs == 0 {
+		jobs = 1
+	}
+	return jobs, policyexec.ValidateJobs(jobs)
+}
+
 func ApplyWithOptions(ctx context.Context, artifact, repoPath string, opts Options) (Result, error) {
+	jobs, err := consumerJobs(opts.Jobs)
+	if err != nil {
+		return Result{}, err
+	}
 	commitMode, err := ParseCommitMode(string(opts.CommitMode))
 	if err != nil {
 		return Result{}, err
@@ -110,6 +121,7 @@ func ApplyWithOptions(ctx context.Context, artifact, repoPath string, opts Optio
 		RegressionPatch:       pkg.RegressionPatch,
 		Change:                pkg.Change,
 		Policy:                pkg.Policy,
+		Jobs:                  jobs,
 		PolicyResult:          &consumerPolicyResult,
 		Evidence:              evidenceFile,
 		RedWorktreePattern:    "polis-apply-red-*",
@@ -205,6 +217,10 @@ func Preflight(ctx context.Context, artifact, repoPath string) (Result, error) {
 }
 
 func PreflightWithOptions(ctx context.Context, artifact, repoPath string, opts Options) (Result, error) {
+	jobs, err := consumerJobs(opts.Jobs)
+	if err != nil {
+		return Result{}, err
+	}
 	pkg, err := packageverify.Load(artifact)
 	if err != nil {
 		return Result{}, fmt.Errorf("verify package: %w", err)
@@ -237,6 +253,7 @@ func PreflightWithOptions(ctx context.Context, artifact, repoPath string, opts O
 		RegressionPatch:       pkg.RegressionPatch,
 		Change:                pkg.Change,
 		Policy:                pkg.Policy,
+		Jobs:                  jobs,
 		PolicyResult:          &consumerPolicyResult,
 		Evidence:              io.Discard,
 		RedWorktreePattern:    "polis-preflight-red-*",
