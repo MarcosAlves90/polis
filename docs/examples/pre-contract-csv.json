@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "specification": {
+    "objective": "Keep exported CSV headers predictable for importers.",
+    "requirements": [{"id": "REQ-CSV", "statement": "Write the documented columns in the order id, name."}],
+    "acceptance_criteria": [{"id": "AC-HEADER", "statement": "A CSV export starts with the ordered header id,name.", "requirements": ["REQ-CSV"], "proof": "regression"}],
+    "invariants": [{"id": "INV-ORDER", "statement": "The field order does not depend on the order of input keys."}],
+    "forbidden_states": [{"id": "NO-REORDER", "statement": "Do not emit name,id."}],
+    "inputs": [{"id": "IN-ROW", "statement": "One record with name=Ana and id=7."}],
+    "outputs": [{"id": "OUT-CSV", "statement": "An exported CSV with a header and one record."}],
+    "failure_semantics": [{"id": "FAIL-ROW", "statement": "Abort the export instead of writing a partial record when a required field is absent."}]
+  },
+  "scenarios": [
+    {
+      "id": "SC-HEADER-FIXTURE",
+      "criterion_id": "AC-HEADER",
+      "requirement_ids": ["REQ-CSV"],
+      "kind": "fixture",
+      "input": "The independently curated minimal sample export header.",
+      "action": "Compare the observed columns to the separately specified contract order.",
+      "outcome": "The first column is id; the second is name.",
+      "check": {"id": "CHECK-HEADER-ORDER", "comparator": "ordered_string_list", "fixture_id": "csv-header", "expected": ["id", "name"]}
+    },
+    {
+      "id": "SC-HEADER-REGRESSION",
+      "criterion_id": "AC-HEADER",
+      "requirement_ids": ["REQ-CSV"],
+      "kind": "implementation",
+      "input": "Pass a record with name=Ana before id=7 to the real exporter.",
+      "action": "Parse the first row of the exporter output as CSV.",
+      "outcome": "The first row is exactly id,name; swapped or additional columns fail."
+    }
+  ],
+  "open_questions": []
+}

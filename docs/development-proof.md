@@ -57,6 +57,9 @@ It does not create new legacy producer contracts.
 
 ## Strict SDD/TDD
 
+You can optionally prepare a [pre-contract specification](pre-contract-specifications.md)
+without a worktree. Its results are planning checks, not delivery or regression proof.
+
 Strict drafts contain the Specification, requirement-to-acceptance traceability,
 test scope, and proof command.
 

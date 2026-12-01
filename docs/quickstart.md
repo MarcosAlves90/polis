@@ -19,6 +19,8 @@ for a different checkout. The [V6 specification](../spec/POLIS-SPEC-v6.md) is no
 A chatbot without source-checkout and POLIS-runtime access cannot claim it built or
 verified a package. Never put a delivery `.polis` file in a repository.
 
+Optional before either path: write and check a [pre-contract specification](pre-contract-specifications.md). This does not start development or change the proof requirements.
+
 ## Local coding agent: first validated change
 
 Requirements: a Git worktree, Go and Git available to the configured gates, and a

@@ -124,6 +124,8 @@ func run(args []string, out, errOut io.Writer) (exitCode int) {
 		return runGates(args[1:], out, errOut)
 	case "workspace":
 		return runWorkspace(args[1:], out, errOut)
+	case "spec":
+		return runSpec(args[1:], out, errOut)
 	case "start":
 		return runStart(args[1:], out, errOut)
 	case "implementation-plan":
