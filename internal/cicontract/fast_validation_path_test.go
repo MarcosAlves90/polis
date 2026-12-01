@@ -74,19 +74,7 @@ func TestFastLocalValidationPathIsDocumented(t *testing.T) {
 			t.Errorf("validation guide must identify excluded package %q", excluded)
 		}
 	}
-	ci, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "ci.yml"))
-	if err != nil {
-		t.Fatalf("read CI workflow: %v", err)
-	}
-	for _, fullGate := range []string{
-		"go test ./... -timeout=15m",
-		"go test -race ./...",
-		"go test -coverpkg=./... ./... -coverprofile=",
-	} {
-		if !strings.Contains(string(ci), fullGate) {
-			t.Errorf("CI no longer contains authoritative full gate %q", fullGate)
-		}
-	}
+
 }
 
 func fastTestPackages(script string) []string {

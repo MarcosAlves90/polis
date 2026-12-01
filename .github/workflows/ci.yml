@@ -22,10 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - ubuntu-latest
-          - macos-latest
-          - windows-latest
+        os: [ubuntu-latest, macos-latest]
 
     steps:
       - name: Checkout
@@ -40,53 +37,15 @@ jobs:
           cache: false
 
       - name: Test
-        run: go test ./... -timeout=15m
-
-      - name: Build
-        run: go build -trimpath ./cmd/polis
-
-      - name: Doctor
-        run: go run ./cmd/polis doctor
-
-  quality:
-    name: Quality gates
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-
-      - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version-file: go.mod
-          cache: false
-
-      - name: Formatting
-        shell: bash
-        run: |
-          files="$(gofmt -l .)"
-          if [[ -n "$files" ]]; then
-            printf 'gofmt required for:\n%s\n' "$files" >&2
-            exit 1
-          fi
-
-      - name: Vet
-        run: go vet ./...
-
-      - name: Module integrity
-        run: go mod verify
-
-      - name: Race detector
-        run: go test -race ./...
+        if: runner.os == 'macOS'
+        run: go test -count=1 ./... -timeout=15m
 
       - name: Project-wide coverage
+        if: runner.os == 'Linux'
         shell: bash
         run: |
-          go test -coverpkg=./... ./... -coverprofile="$RUNNER_TEMP/coverage.out"
+          set -euo pipefail
+          go test -count=1 -timeout=15m -coverpkg=./... ./... -coverprofile="$RUNNER_TEMP/coverage.out"
           awk '
             BEGIN { threshold=80.0 }
             /^mode:/ { next }
@@ -123,3 +82,81 @@ jobs:
               if (!(pct > threshold)) exit 43
             }
           ' "$RUNNER_TEMP/coverage.out"
+
+      - name: Build and smoke-test the CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary="$RUNNER_TEMP/polis"
+          go build -trimpath -o "$binary" ./cmd/polis
+          "$binary" doctor
+
+  windows-cli:
+    name: Windows CLI
+    uses: ./.github/workflows/windows-tests.yml
+    with:
+      shard: cli
+
+  windows-apply:
+    name: Windows consumer apply
+    uses: ./.github/workflows/windows-tests.yml
+    with:
+      shard: apply
+
+  windows-remaining:
+    name: Windows remaining packages
+    uses: ./.github/workflows/windows-tests.yml
+    with:
+      shard: remaining
+
+  windows-result:
+    name: Test (windows-latest)
+    needs: [windows-cli, windows-apply, windows-remaining]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every Windows shard to pass
+        shell: bash
+        env:
+          CLI_RESULT: ${{ needs.windows-cli.result }}
+          APPLY_RESULT: ${{ needs.windows-apply.result }}
+          REMAINING_RESULT: ${{ needs.windows-remaining.result }}
+        run: |
+          printf 'Windows shard results: cli=%s apply=%s remaining=%s\n' "$CLI_RESULT" "$APPLY_RESULT" "$REMAINING_RESULT"
+          [[ "$CLI_RESULT" == success && "$APPLY_RESULT" == success && "$REMAINING_RESULT" == success ]]
+
+  quality:
+    name: Quality gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Formatting
+        shell: bash
+        run: |
+          files="$(gofmt -l .)"
+          if [[ -n "$files" ]]; then
+            printf 'gofmt required for:\n%s\n' "$files" >&2
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Module integrity
+        run: go mod verify
+
+      - name: Race detector
+        run: go test -count=1 -timeout=15m -race ./...
