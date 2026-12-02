@@ -193,3 +193,8 @@ Removing POLIS does not remove Go, Git, source repositories, or POLIS artifacts 
 If `go install` succeeds but the shell reports that `polis` is not found, the executable directory is not on `PATH`. Resolve `GOBIN`, fall back to `GOPATH/bin`, update `PATH` for the current shell, and then persist that same directory using the operating-system section above.
 
 If `polis doctor` reports `BLOCKED`, resolve the missing runtime prerequisite it identifies before using POLIS for verified delivery.
+
+When the runtime is available, use its own `polis help <command>` for
+capability checks. The [agent routing guide](workflows/agent-routing.md)
+explains how to choose a workflow without assuming that a newer command or
+option exists in an older release.

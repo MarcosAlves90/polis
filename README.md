@@ -19,6 +19,10 @@ signing, and safely applying code changes.
 
 ## Choose the agent workflow
 
+For a task involving locked proof or a package, start with the
+[agent routing guide](docs/workflows/agent-routing.md). Use your installed
+`polis help <command>` to confirm syntax and availability.
+
 - **Remote/web agent handing a change to another checkout:** a producer with the
   source checkout and POLIS runtime builds a disposable `.polis` package outside
   the repository; the consumer verifies, preflights, and applies it. See the

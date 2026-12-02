@@ -64,3 +64,75 @@ checks validate the fixture oracles; they do not stand in for agent runs.
 
 Specification: [Agent Skills format](https://agentskills.io/specification).
 Method: [Agent Skills evaluation guide](https://agentskills.io/skill-creation/evaluating-skills).
+
+## Result: publish the ordinary guide, not the skill
+
+The trial used Codex CLI 0.162.1 and GitHub Copilot CLI 1.0.114 on macOS
+arm64. Codex explicitly selected `gpt-6-luna`; Copilot selected automatically
+because that model could not be pinned by name on the account. Every recorded
+Copilot model call reported `gpt-6-luna`, but this does not control the router
+or match reasoning settings. Each client completed 18 fresh sessions (nine
+five-case packets with the extra capability probe, and nine unrelated
+controls). The cases within each packet are not independent.
+
+Both CLIs discovered `.agents/skills/polis/SKILL.md` in a separate
+native-discovery control. During the scoped trials, the trace shows a
+skill-file read in one of three Codex C sessions and a native skill load in
+all three Copilot C sessions. No unrelated control invoked POLIS or loaded
+the skill. Discovering and loading the skill did not establish better routing.
+
+The current binary (baseline `52158d6`) and tag `v6.12.0` (`6985565`)
+reported the same version text, but only the current binary advertised
+`--jobs` for both preflight and apply. All three Codex C answers missed
+that capability distinction or answered a different interpretation of
+“worker bound”; two of three Codex B answers got the distinction right.
+No test attempted to execute apply.
+
+The standalone fixture oracles gave local strict validation **0** with no
+archive created, verify/inspect **0**, missing Red **6**, and wrong-baseline
+strict preflight **5** without changing the consumer. In the Codex traces,
+successful local validation was observed in A/B/C **3/2/3** times, verified
+inspection (both commands successful) **3/3/2** times, and the actual
+strict mismatch **2/1/1** times. These counts are tool outcomes, not full
+routing scores. The harness rejected some otherwise permitted invocations,
+notably explicit `--baseline-mode strict` and optional report output.
+Do not count those denials against a treatment. Copilot's Git environment
+also rejected POLIS's separate scratch bare repository during validation
+and inspection (`safe.bareRepository=explicit`); those checks did not
+reach their intended oracles, and no host restriction was relaxed.
+
+The incomplete comparable cases, the ambiguous probe wording and the
+observed incorrect capability claims do not establish the prespecified
+improvement. The ordinary guide is the agreed fallback. This result does not
+establish that a native skill is useless, nor that the ordinary guide
+outperforms the existing documentation. A follow-up would need a
+host-compatible fixture, a probe explicitly asking about gate concurrency
+on each binary, and a passing preflight self-check through each client's
+actual execution surface before counting outcomes. The CLI, its offline
+runtime, and agent settings are unchanged.
+
+## Reproduce the fixture and trial
+
+Build the two POLIS binaries from `52158d6` and `v6.12.0` in separate
+checkouts. Use Git, Go, and Python 3.10+ in an isolated environment with only
+synthetic test data. Use a licensed test client session when running the
+optional comparison; nothing here installs or configures a skill globally.
+Set the following shell variables to absolute paths: `CURRENT` and
+`TAGGED` for the two binaries, and `SCRATCH` for an existing disposable
+directory outside both source trees.
+
+```sh
+python3 scripts/eval-agent-routing-fixtures.py \
+  --current "$CURRENT" --tagged "$TAGGED" --out "$SCRATCH/fixture"
+python3 scripts/eval-agent-routing.py \
+  --client codex --model gpt-6-luna --current "$CURRENT" --tagged "$TAGGED" \
+  --fixture "$SCRATCH/fixture" --out "$SCRATCH/codex"
+```
+
+The runner expects an already authenticated isolated Codex `HOME` and
+`CODEX_HOME`. Use `--client copilot --copilot-auto` with an independently
+authenticated test client for the Copilot configuration above; unauthenticated
+or unmatched runs cannot be scored. Use an isolated test machine, without
+production credentials or checkouts reachable from the client. The command
+wrapper records and limits its own invocations; it does not sandbox the
+agent. Raw per-session traces remain local and should not be committed.
