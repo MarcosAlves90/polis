@@ -31,7 +31,7 @@ jobs:
   test:
     name: Native Windows tests
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 80
 
     steps:
       - name: Checkout
@@ -67,7 +67,7 @@ jobs:
               raise SystemExit(f"wrong Go toolchain: {go}")
           os_image, image_version = e.get("ImageOS", ""), e.get("ImageVersion", "")
           role, mode, trial = (e[x] for x in ("BENCH_ROLE", "BENCH_MODE", "BENCH_TRIAL"))
-          if mode not in ("seed", "cold", "warm", "local-warm") or trial not in ("1", "2", "3") or (mode == "seed" and trial != "1"):
+          if mode not in ("seed", "cold", "warm", "local-warm", "paired") or trial not in ("1", "2", "3") or (mode == "seed" and trial != "1"):
               raise SystemExit("unexpected benchmark mode/trial")
           parts = ("polis49", "polis49-20261202-a", e["RUNNER_OS"], e["RUNNER_ARCH"], os_image,
                    image_version, "go1.23.0", "p2", sha, role)
@@ -113,7 +113,7 @@ jobs:
           subprocess.run(["go", "clean", "-testcache"], check=True)
 
       - name: Prime cache / Test Windows packages
-        if: inputs.cache_mode == 'local-warm'
+        if: (inputs.cache_mode == 'local-warm' || inputs.cache_mode == 'paired')
         shell: bash
         env:
           WINDOWS_SHARD: ${{ inputs.shard }}
@@ -127,7 +127,7 @@ jobs:
           go test -count=1 -timeout=15m "${packages[@]}"
 
       - name: Prime cache / Build and smoke-test the Windows CLI
-        if: inputs.cache_mode == 'local-warm' && (inputs.shard == 'remaining')
+        if: (inputs.cache_mode == 'local-warm' || inputs.cache_mode == 'paired') && (inputs.shard == 'remaining')
         shell: pwsh
         run: |
           $binary = Join-Path $env:RUNNER_TEMP 'polis.exe'
@@ -137,7 +137,7 @@ jobs:
           exit $LASTEXITCODE
 
       - name: Discard priming test verdicts
-        if: inputs.cache_mode == 'local-warm'
+        if: (inputs.cache_mode == 'local-warm' || inputs.cache_mode == 'paired')
         run: go clean -testcache
 
       - name: Test Windows packages
@@ -158,6 +158,114 @@ jobs:
         shell: pwsh
         run: |
           $binary = Join-Path $env:RUNNER_TEMP 'polis.exe'
+          go build -trimpath -o $binary ./cmd/polis
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $binary doctor
+          exit $LASTEXITCODE
+
+      - name: Other / Checkout
+        if: inputs.cache_mode == 'paired'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: paired-other
+          persist-credentials: false
+          ref: ${{ inputs.variant == 'before' && '52158d61da0f818b751a014c7a29415d4425d776' || '90f33e8414d20a9a1b763be28d3d59bf30dfdd57' }}
+
+      - name: Other / Benchmark identity and private caches
+        if: inputs.cache_mode == 'paired'
+        working-directory: paired-other
+        id: paired_bench
+        shell: python
+        env:
+          EXPECTED_SHA: ${{ inputs.variant == 'before' && '52158d61da0f818b751a014c7a29415d4425d776' || '90f33e8414d20a9a1b763be28d3d59bf30dfdd57' }}
+          BENCH_ROLE: windows-${{ inputs.shard }}
+          BENCH_MODE: ${{ inputs.cache_mode }}
+          BENCH_TRIAL: ${{ inputs.trial }}
+        run: |
+          import json, os, pathlib, platform, re, subprocess
+          e = os.environ
+          def output(*argv):
+              return subprocess.check_output(argv, text=True).strip()
+          sha = output("git", "rev-parse", "HEAD")
+          if sha != e["EXPECTED_SHA"]:
+              raise SystemExit(f"wrong checkout: {sha}")
+          go = output("go", "version")
+          if go.split()[2] != "go1.23.0":
+              raise SystemExit(f"wrong Go toolchain: {go}")
+          os_image, image_version = e.get("ImageOS", ""), e.get("ImageVersion", "")
+          role, mode, trial = (e[x] for x in ("BENCH_ROLE", "BENCH_MODE", "BENCH_TRIAL"))
+          if mode not in ("seed", "cold", "warm", "local-warm", "paired") or trial not in ("1", "2", "3") or (mode == "seed" and trial != "1"):
+              raise SystemExit("unexpected benchmark mode/trial")
+          parts = ("polis49", "polis49-20261202-a", e["RUNNER_OS"], e["RUNNER_ARCH"], os_image,
+                   image_version, "go1.23.0", "p2", sha, role)
+          if not all(re.fullmatch(r"[A-Za-z0-9._-]+", p) for p in parts):
+              raise SystemExit(f"invalid or missing runner/cache identity: {parts!r}")
+          key = "-".join(parts)
+          root = pathlib.Path(e["RUNNER_TEMP"]) / "polis49-private-cache-paired-other"
+          root.mkdir()
+          build, mod = root / "build", root / "mod"
+          build.mkdir()
+          mod.mkdir()
+          with open(e["GITHUB_ENV"], "a", encoding="utf-8") as f:
+              f.write(f"GOCACHE={build}\nGOMODCACHE={mod}\n")
+          with open(e["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"key={key}\nroot={root}\n")
+          print(json.dumps(dict(cache_key=key, mode=mode, trial=trial, go=go,
+                                git=output("git", "--version"), platform=platform.platform(),
+                                logical_cpus=os.cpu_count(), gomaxprocs=e["GOMAXPROCS"])))
+
+      - name: Other / Prime cache / Test Windows packages
+        working-directory: paired-other
+        if: inputs.cache_mode == 'paired'
+        shell: bash
+        env:
+          WINDOWS_SHARD: ${{ inputs.shard }}
+        run: |
+          set -euo pipefail
+          selected="$(bash scripts/ci-windows-packages.sh "$WINDOWS_SHARD")"
+          packages=()
+          while IFS= read -r pkg; do packages+=("$pkg"); done <<< "$selected"
+          printf 'Windows shard %s: %s package(s)\n' "$WINDOWS_SHARD" "${#packages[@]}"
+          printf '  %s\n' "${packages[@]}"
+          go test -count=1 -timeout=15m "${packages[@]}"
+
+      - name: Other / Prime cache / Build and smoke-test the Windows CLI
+        working-directory: paired-other
+        if: inputs.cache_mode == 'paired' && ((inputs.shard == 'remaining'))
+        shell: pwsh
+        run: |
+          $binary = Join-Path $env:RUNNER_TEMP 'polis-paired-other.exe'
+          go build -trimpath -o $binary ./cmd/polis
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $binary doctor
+          exit $LASTEXITCODE
+
+      - name: Other / Discard priming test verdicts
+        working-directory: paired-other
+        if: inputs.cache_mode == 'paired'
+        run: go clean -testcache
+
+      - name: Other / Test Windows packages
+        if: inputs.cache_mode == 'paired'
+        working-directory: paired-other
+        shell: bash
+        env:
+          WINDOWS_SHARD: ${{ inputs.shard }}
+        run: |
+          set -euo pipefail
+          selected="$(bash scripts/ci-windows-packages.sh "$WINDOWS_SHARD")"
+          packages=()
+          while IFS= read -r pkg; do packages+=("$pkg"); done <<< "$selected"
+          printf 'Windows shard %s: %s package(s)\n' "$WINDOWS_SHARD" "${#packages[@]}"
+          printf '  %s\n' "${packages[@]}"
+          go test -count=1 -timeout=15m "${packages[@]}"
+
+      - name: Other / Build and smoke-test the Windows CLI
+        working-directory: paired-other
+        if: inputs.cache_mode == 'paired' && (inputs.shard == 'remaining')
+        shell: pwsh
+        run: |
+          $binary = Join-Path $env:RUNNER_TEMP 'polis-paired-other.exe'
           go build -trimpath -o $binary ./cmd/polis
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $binary doctor

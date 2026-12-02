@@ -13,7 +13,7 @@ on:
         description: 'Cache condition; seed is cold trial 1'
         required: true
         type: choice
-        options: ['seed', 'cold', 'warm', 'local-warm']
+        options: ['seed', 'cold', 'warm', 'local-warm', 'paired']
       trial:
         description: 'Interleaved trial number'
         required: true
@@ -31,7 +31,7 @@ jobs:
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 80
     strategy:
       fail-fast: false
       matrix:
@@ -71,7 +71,7 @@ jobs:
               raise SystemExit(f"wrong Go toolchain: {go}")
           os_image, image_version = e.get("ImageOS", ""), e.get("ImageVersion", "")
           role, mode, trial = (e[x] for x in ("BENCH_ROLE", "BENCH_MODE", "BENCH_TRIAL"))
-          if mode not in ("seed", "cold", "warm", "local-warm") or trial not in ("1", "2", "3") or (mode == "seed" and trial != "1"):
+          if mode not in ("seed", "cold", "warm", "local-warm", "paired") or trial not in ("1", "2", "3") or (mode == "seed" and trial != "1"):
               raise SystemExit("unexpected benchmark mode/trial")
           parts = ("polis49", "polis49-20261202-a", e["RUNNER_OS"], e["RUNNER_ARCH"], os_image,
                    image_version, "go1.23.0", "p2", sha, role)
@@ -117,11 +117,11 @@ jobs:
           subprocess.run(["go", "clean", "-testcache"], check=True)
 
       - name: Prime cache / Test
-        if: inputs.cache_mode == 'local-warm' && (runner.os == 'macOS')
+        if: (inputs.cache_mode == 'local-warm' || inputs.cache_mode == 'paired') && (runner.os == 'macOS')
         run: go test -count=1 ./... -timeout=15m
 
       - name: Prime cache / Project-wide coverage
-        if: inputs.cache_mode == 'local-warm' && (runner.os == 'Linux')
+        if: (inputs.cache_mode == 'local-warm' || inputs.cache_mode == 'paired') && (runner.os == 'Linux')
         shell: bash
         run: |
           set -euo pipefail
@@ -164,7 +164,7 @@ jobs:
           ' "$RUNNER_TEMP/coverage.out"
 
       - name: Prime cache / Build and smoke-test the CLI
-        if: inputs.cache_mode == 'local-warm'
+        if: (inputs.cache_mode == 'local-warm' || inputs.cache_mode == 'paired')
         shell: bash
         run: |
           set -euo pipefail
@@ -173,7 +173,7 @@ jobs:
           "$binary" doctor
 
       - name: Discard priming test verdicts
-        if: inputs.cache_mode == 'local-warm'
+        if: (inputs.cache_mode == 'local-warm' || inputs.cache_mode == 'paired')
         run: go clean -testcache
 
       - name: Test
@@ -228,6 +228,180 @@ jobs:
         run: |
           set -euo pipefail
           binary="$RUNNER_TEMP/polis"
+          go build -trimpath -o "$binary" ./cmd/polis
+          "$binary" doctor
+
+      - name: Other / Checkout
+        if: inputs.cache_mode == 'paired'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: paired-other
+          persist-credentials: false
+          ref: ${{ inputs.variant == 'before' && '52158d61da0f818b751a014c7a29415d4425d776' || '90f33e8414d20a9a1b763be28d3d59bf30dfdd57' }}
+
+      - name: Other / Benchmark identity and private caches
+        if: inputs.cache_mode == 'paired'
+        working-directory: paired-other
+        id: paired_bench
+        shell: python3 {0}
+        env:
+          EXPECTED_SHA: ${{ inputs.variant == 'before' && '52158d61da0f818b751a014c7a29415d4425d776' || '90f33e8414d20a9a1b763be28d3d59bf30dfdd57' }}
+          BENCH_ROLE: unix-${{ matrix.os }}
+          BENCH_MODE: ${{ inputs.cache_mode }}
+          BENCH_TRIAL: ${{ inputs.trial }}
+        run: |
+          import json, os, pathlib, platform, re, subprocess
+          e = os.environ
+          def output(*argv):
+              return subprocess.check_output(argv, text=True).strip()
+          sha = output("git", "rev-parse", "HEAD")
+          if sha != e["EXPECTED_SHA"]:
+              raise SystemExit(f"wrong checkout: {sha}")
+          go = output("go", "version")
+          if go.split()[2] != "go1.23.0":
+              raise SystemExit(f"wrong Go toolchain: {go}")
+          os_image, image_version = e.get("ImageOS", ""), e.get("ImageVersion", "")
+          role, mode, trial = (e[x] for x in ("BENCH_ROLE", "BENCH_MODE", "BENCH_TRIAL"))
+          if mode not in ("seed", "cold", "warm", "local-warm", "paired") or trial not in ("1", "2", "3") or (mode == "seed" and trial != "1"):
+              raise SystemExit("unexpected benchmark mode/trial")
+          parts = ("polis49", "polis49-20261202-a", e["RUNNER_OS"], e["RUNNER_ARCH"], os_image,
+                   image_version, "go1.23.0", "p2", sha, role)
+          if not all(re.fullmatch(r"[A-Za-z0-9._-]+", p) for p in parts):
+              raise SystemExit(f"invalid or missing runner/cache identity: {parts!r}")
+          key = "-".join(parts)
+          root = pathlib.Path(e["RUNNER_TEMP"]) / "polis49-private-cache-paired-other"
+          root.mkdir()
+          build, mod = root / "build", root / "mod"
+          build.mkdir()
+          mod.mkdir()
+          with open(e["GITHUB_ENV"], "a", encoding="utf-8") as f:
+              f.write(f"GOCACHE={build}\nGOMODCACHE={mod}\n")
+          with open(e["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"key={key}\nroot={root}\n")
+          print(json.dumps(dict(cache_key=key, mode=mode, trial=trial, go=go,
+                                git=output("git", "--version"), platform=platform.platform(),
+                                logical_cpus=os.cpu_count(), gomaxprocs=e["GOMAXPROCS"])))
+
+      - name: Other / Prime cache / Test
+        working-directory: paired-other
+        if: inputs.cache_mode == 'paired' && ((runner.os == 'macOS'))
+        run: go test -count=1 ./... -timeout=15m
+
+      - name: Other / Prime cache / Project-wide coverage
+        working-directory: paired-other
+        if: inputs.cache_mode == 'paired' && ((runner.os == 'Linux'))
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -count=1 -timeout=15m -coverpkg=./... ./... -coverprofile="$RUNNER_TEMP/coverage-paired-other.out"
+          awk '
+            BEGIN { threshold=80.0 }
+            /^mode:/ { next }
+            {
+              loc=$1
+              count=$3+0
+              colon=0
+              for (j=length(loc); j>=1; j--) {
+                if (substr(loc,j,1)==":") { colon=j; break }
+              }
+              if (colon==0) exit 40
+              file=substr(loc,1,colon-1)
+              span=substr(loc,colon+1)
+              split(span,h,",")
+              split(h[1],s,".")
+              split(h[2],e,".")
+              a=s[1]+0
+              b=e[1]+0
+              if (a<1 || b<a) exit 41
+              for (ln=a; ln<=b; ln++) {
+                key=file SUBSEP ln
+                total[key]=1
+                if (count>0) covered[key]=1
+              }
+            }
+            END {
+              t=0
+              c=0
+              for (k in total) t++
+              for (k in covered) c++
+              if (t==0) exit 42
+              pct=(c/t)*100.0
+              printf "covered_lines=%d total_lines=%d line_coverage_percent=%.12f threshold=>80.0\n", c, t, pct
+              if (!(pct > threshold)) exit 43
+            }
+          ' "$RUNNER_TEMP/coverage-paired-other.out"
+
+      - name: Other / Prime cache / Build and smoke-test the CLI
+        working-directory: paired-other
+        if: inputs.cache_mode == 'paired'
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary="$RUNNER_TEMP/polis-paired-other"
+          go build -trimpath -o "$binary" ./cmd/polis
+          "$binary" doctor
+
+      - name: Other / Discard priming test verdicts
+        working-directory: paired-other
+        if: inputs.cache_mode == 'paired'
+        run: go clean -testcache
+
+      - name: Other / Test
+        working-directory: paired-other
+        if: inputs.cache_mode == 'paired' && (runner.os == 'macOS')
+        run: go test -count=1 ./... -timeout=15m
+
+      - name: Other / Project-wide coverage
+        working-directory: paired-other
+        if: inputs.cache_mode == 'paired' && (runner.os == 'Linux')
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -count=1 -timeout=15m -coverpkg=./... ./... -coverprofile="$RUNNER_TEMP/coverage-paired-other.out"
+          awk '
+            BEGIN { threshold=80.0 }
+            /^mode:/ { next }
+            {
+              loc=$1
+              count=$3+0
+              colon=0
+              for (j=length(loc); j>=1; j--) {
+                if (substr(loc,j,1)==":") { colon=j; break }
+              }
+              if (colon==0) exit 40
+              file=substr(loc,1,colon-1)
+              span=substr(loc,colon+1)
+              split(span,h,",")
+              split(h[1],s,".")
+              split(h[2],e,".")
+              a=s[1]+0
+              b=e[1]+0
+              if (a<1 || b<a) exit 41
+              for (ln=a; ln<=b; ln++) {
+                key=file SUBSEP ln
+                total[key]=1
+                if (count>0) covered[key]=1
+              }
+            }
+            END {
+              t=0
+              c=0
+              for (k in total) t++
+              for (k in covered) c++
+              if (t==0) exit 42
+              pct=(c/t)*100.0
+              printf "covered_lines=%d total_lines=%d line_coverage_percent=%.12f threshold=>80.0\n", c, t, pct
+              if (!(pct > threshold)) exit 43
+            }
+          ' "$RUNNER_TEMP/coverage-paired-other.out"
+
+      - name: Other / Build and smoke-test the CLI
+        if: inputs.cache_mode == 'paired'
+        working-directory: paired-other
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary="$RUNNER_TEMP/polis-paired-other"
           go build -trimpath -o "$binary" ./cmd/polis
           "$binary" doctor
 
@@ -296,7 +470,7 @@ jobs:
   quality:
     name: Quality gates
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 80
 
     steps:
       - name: Checkout
@@ -332,7 +506,7 @@ jobs:
               raise SystemExit(f"wrong Go toolchain: {go}")
           os_image, image_version = e.get("ImageOS", ""), e.get("ImageVersion", "")
           role, mode, trial = (e[x] for x in ("BENCH_ROLE", "BENCH_MODE", "BENCH_TRIAL"))
-          if mode not in ("seed", "cold", "warm", "local-warm") or trial not in ("1", "2", "3") or (mode == "seed" and trial != "1"):
+          if mode not in ("seed", "cold", "warm", "local-warm", "paired") or trial not in ("1", "2", "3") or (mode == "seed" and trial != "1"):
               raise SystemExit("unexpected benchmark mode/trial")
           parts = ("polis49", "polis49-20261202-a", e["RUNNER_OS"], e["RUNNER_ARCH"], os_image,
                    image_version, "go1.23.0", "p2", sha, role)
@@ -378,7 +552,7 @@ jobs:
           subprocess.run(["go", "clean", "-testcache"], check=True)
 
       - name: Prime cache / Formatting
-        if: inputs.cache_mode == 'local-warm'
+        if: (inputs.cache_mode == 'local-warm' || inputs.cache_mode == 'paired')
         shell: bash
         run: |
           files="$(gofmt -l .)"
@@ -388,19 +562,19 @@ jobs:
           fi
 
       - name: Prime cache / Vet
-        if: inputs.cache_mode == 'local-warm'
+        if: (inputs.cache_mode == 'local-warm' || inputs.cache_mode == 'paired')
         run: go vet ./...
 
       - name: Prime cache / Module integrity
-        if: inputs.cache_mode == 'local-warm'
+        if: (inputs.cache_mode == 'local-warm' || inputs.cache_mode == 'paired')
         run: go mod verify
 
       - name: Prime cache / Race detector
-        if: inputs.cache_mode == 'local-warm'
+        if: (inputs.cache_mode == 'local-warm' || inputs.cache_mode == 'paired')
         run: go test -count=1 -timeout=15m -race ./...
 
       - name: Discard priming test verdicts
-        if: inputs.cache_mode == 'local-warm'
+        if: (inputs.cache_mode == 'local-warm' || inputs.cache_mode == 'paired')
         run: go clean -testcache
 
       - name: Formatting
@@ -419,6 +593,114 @@ jobs:
         run: go mod verify
 
       - name: Race detector
+        run: go test -count=1 -timeout=15m -race ./...
+
+      - name: Other / Checkout
+        if: inputs.cache_mode == 'paired'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: paired-other
+          persist-credentials: false
+          ref: ${{ inputs.variant == 'before' && '52158d61da0f818b751a014c7a29415d4425d776' || '90f33e8414d20a9a1b763be28d3d59bf30dfdd57' }}
+
+      - name: Other / Benchmark identity and private caches
+        if: inputs.cache_mode == 'paired'
+        working-directory: paired-other
+        id: paired_bench
+        shell: python3 {0}
+        env:
+          EXPECTED_SHA: ${{ inputs.variant == 'before' && '52158d61da0f818b751a014c7a29415d4425d776' || '90f33e8414d20a9a1b763be28d3d59bf30dfdd57' }}
+          BENCH_ROLE: quality
+          BENCH_MODE: ${{ inputs.cache_mode }}
+          BENCH_TRIAL: ${{ inputs.trial }}
+        run: |
+          import json, os, pathlib, platform, re, subprocess
+          e = os.environ
+          def output(*argv):
+              return subprocess.check_output(argv, text=True).strip()
+          sha = output("git", "rev-parse", "HEAD")
+          if sha != e["EXPECTED_SHA"]:
+              raise SystemExit(f"wrong checkout: {sha}")
+          go = output("go", "version")
+          if go.split()[2] != "go1.23.0":
+              raise SystemExit(f"wrong Go toolchain: {go}")
+          os_image, image_version = e.get("ImageOS", ""), e.get("ImageVersion", "")
+          role, mode, trial = (e[x] for x in ("BENCH_ROLE", "BENCH_MODE", "BENCH_TRIAL"))
+          if mode not in ("seed", "cold", "warm", "local-warm", "paired") or trial not in ("1", "2", "3") or (mode == "seed" and trial != "1"):
+              raise SystemExit("unexpected benchmark mode/trial")
+          parts = ("polis49", "polis49-20261202-a", e["RUNNER_OS"], e["RUNNER_ARCH"], os_image,
+                   image_version, "go1.23.0", "p2", sha, role)
+          if not all(re.fullmatch(r"[A-Za-z0-9._-]+", p) for p in parts):
+              raise SystemExit(f"invalid or missing runner/cache identity: {parts!r}")
+          key = "-".join(parts)
+          root = pathlib.Path(e["RUNNER_TEMP"]) / "polis49-private-cache-paired-other"
+          root.mkdir()
+          build, mod = root / "build", root / "mod"
+          build.mkdir()
+          mod.mkdir()
+          with open(e["GITHUB_ENV"], "a", encoding="utf-8") as f:
+              f.write(f"GOCACHE={build}\nGOMODCACHE={mod}\n")
+          with open(e["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"key={key}\nroot={root}\n")
+          print(json.dumps(dict(cache_key=key, mode=mode, trial=trial, go=go,
+                                git=output("git", "--version"), platform=platform.platform(),
+                                logical_cpus=os.cpu_count(), gomaxprocs=e["GOMAXPROCS"])))
+
+      - name: Other / Prime cache / Formatting
+        working-directory: paired-other
+        if: inputs.cache_mode == 'paired'
+        shell: bash
+        run: |
+          files="$(gofmt -l .)"
+          if [[ -n "$files" ]]; then
+            printf 'gofmt required for:\n%s\n' "$files" >&2
+            exit 1
+          fi
+
+      - name: Other / Prime cache / Vet
+        working-directory: paired-other
+        if: inputs.cache_mode == 'paired'
+        run: go vet ./...
+
+      - name: Other / Prime cache / Module integrity
+        working-directory: paired-other
+        if: inputs.cache_mode == 'paired'
+        run: go mod verify
+
+      - name: Other / Prime cache / Race detector
+        working-directory: paired-other
+        if: inputs.cache_mode == 'paired'
+        run: go test -count=1 -timeout=15m -race ./...
+
+      - name: Other / Discard priming test verdicts
+        working-directory: paired-other
+        if: inputs.cache_mode == 'paired'
+        run: go clean -testcache
+
+      - name: Other / Formatting
+        if: inputs.cache_mode == 'paired'
+        working-directory: paired-other
+        shell: bash
+        run: |
+          files="$(gofmt -l .)"
+          if [[ -n "$files" ]]; then
+            printf 'gofmt required for:\n%s\n' "$files" >&2
+            exit 1
+          fi
+
+      - name: Other / Vet
+        if: inputs.cache_mode == 'paired'
+        working-directory: paired-other
+        run: go vet ./...
+
+      - name: Other / Module integrity
+        if: inputs.cache_mode == 'paired'
+        working-directory: paired-other
+        run: go mod verify
+
+      - name: Other / Race detector
+        if: inputs.cache_mode == 'paired'
+        working-directory: paired-other
         run: go test -count=1 -timeout=15m -race ./...
 
       - name: Write benchmark seed manifest
