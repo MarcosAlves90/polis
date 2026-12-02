@@ -269,6 +269,60 @@ def run(args):
     event(producer_gate_statuses=b.get("producer_gate_statuses"), lock_sha256=digest(files["lock"]),
           plan_sha256=digest(files["plan"]), captured_red_sha256=digest(files["red"]),
           artifact_sha256=archive_sha)
+    if args.controlled:
+        require(os.environ.get("GITHUB_ACTIONS") == "true",
+                "controlled Cargo cache only supported on the disposable hosted runner")
+        home_var = "USERPROFILE" if os.name == "nt" else "HOME"
+        config = Path(os.environ[home_var]) / ".cargo" / "config.toml"
+        require(not config.with_name("config").exists(), "unexpected legacy Cargo configuration")
+        native_config = config.read_text(encoding="utf-8-sig") if config.exists() else None
+        require(not re.search(r"(?m)^\s*\[\s*build(?:\s*\]|\.)", native_config or ""),
+                "unexpected existing Cargo build configuration")
+        reference = {}
+        order = [args.first, "after" if args.first == "before" else "before"]
+        try:
+            for variant in order:
+                binary = basebin if variant == "before" else afterbin
+                for operation in ("preflight", "apply"):
+                    target = work / f"cargo-{variant}-{operation}"
+                    require(not target.exists(), "private Cargo target unexpectedly exists")
+                    cfg = (native_config or "") + "\n[build]\njobs = 2\ntarget-dir = " + json.dumps(target.as_posix()) + "\n"
+                    config.parent.mkdir(parents=True, exist_ok=True)
+                    config.write_text(cfg, encoding="utf-8")
+                    for condition in ("cold", "warm"):
+                        if condition == "warm":
+                            require(target.is_dir() and any(target.iterdir()),
+                                    "priming did not populate the expected Cargo target")
+                        label = f"controlled.{variant}.{operation}.{condition}"
+                        repo = work / f"{variant}-{operation}-{condition}"
+                        fresh(seed, repo)
+                        unchanged = state(repo)
+                        commit_opts = ("--commit-mode", "none") if operation == "apply" else ()
+                        payload = execute(binary, label, repo, operation, "--repo", repo,
+                                          "--jobs", "1", *commit_opts, *json_flag, path)
+                        verify_target(payload, expected, label)
+                        if operation == "preflight":
+                            require(payload.get("safe_to_apply") is True and state(repo) == unchanged,
+                                    "preflight verdict missing or consumer changed")
+                        else:
+                            require(payload.get("committed") is False and state(repo)[:2] == unchanged[:2],
+                                    "apply changed consumer history or index")
+                            require(materialized_tree(repo, work / f"{label}.index") == expected,
+                                    "consumer produced nonmatching target tree")
+                        require(digest(path) == archive_sha, "consumer modified artifact")
+                        current = semantic(payload)
+                        require(reference.setdefault(operation, current) == current,
+                                f"{label}: strict proof parity failed")
+                        event(stage=label, result="PASS", target_tree=expected,
+                              consumer_gate_statuses=payload["consumer_gate_statuses"])
+        finally:
+            if native_config is None:
+                config.unlink(missing_ok=True)
+            else:
+                config.write_text(native_config, encoding="utf-8")
+        event(result="PASS", total_harness_seconds=round(time.perf_counter() - start, 3),
+              caveat="cold and warm Cargo target, shared dependency registry prefilled by real producer")
+        return
     reference = {}
     order = ["before", "after"] if args.replicates == 1 else [
         "before", "after", "after", "before", "before", "after"]
@@ -313,6 +367,8 @@ def main():
     p.add_argument("--llvm-cov", required=True, help="installed exact cargo-llvm-cov version")
     p.add_argument("--work", type=Path, required=True, help="new disposable scratch directory")
     p.add_argument("--replicates", type=int, choices=(1, 3), default=1)
+    p.add_argument("--controlled", action="store_true")
+    p.add_argument("--first", choices=("before", "after"), default="before")
     args = p.parse_args()
     try:
         run(args)

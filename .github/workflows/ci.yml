@@ -8,7 +8,7 @@ on:
         description: 'Strict POLIS replay or independent GitRex CI control'
         type: choice
         required: true
-        options: ['strict', 'ordinary']
+        options: ['strict', 'controlled', 'ordinary']
         default: 'strict'
       platform:
         description: "Operating systems to run"
@@ -16,6 +16,12 @@ on:
         required: true
         options: ['both', 'windows', 'linux']
         default: 'both'
+      first:
+        description: 'First revision in the controlled comparison'
+        type: choice
+        required: true
+        options: ['before', 'after']
+        default: 'before'
       replicates:
         description: "Controlled pilot or repeated serial replay"
         type: choice
@@ -37,7 +43,7 @@ env:
 
 jobs:
   strict-consumer:
-    if: inputs.workload == 'strict'
+    if: inputs.workload != 'ordinary'
     name: strict GitRex (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
@@ -128,16 +134,20 @@ jobs:
         shell: bash
         env:
           REPLICATES: ${{ inputs.replicates }}
+          BENCH_MODE: ${{ inputs.workload }}
+          FIRST_VARIANT: ${{ inputs.first }}
         run: |
           set -euo pipefail
           py=python3
           binary_suffix=''
           if [ "$RUNNER_OS" = 'Windows' ]; then py=python; binary_suffix='.exe'; fi
+          opts=()
+          if [ "$BENCH_MODE" = 'controlled' ]; then opts+=(--controlled --first "$FIRST_VARIANT"); fi
           "$py" scripts/polis49-gitrex-benchmark.py \
             --before "$RUNNER_TEMP/p49-bin/before$binary_suffix" \
             --after "$RUNNER_TEMP/p49-bin/after$binary_suffix" \
             --rust 1.96.0 --llvm-cov 0.8.7 --work "$RUNNER_TEMP/p49-replay" \
-            --replicates "$REPLICATES"
+            --replicates "$REPLICATES" "${opts[@]}"
 
   ordinary-ci-control:
     if: inputs.workload == 'ordinary'
