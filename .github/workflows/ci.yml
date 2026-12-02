@@ -68,6 +68,42 @@ jobs:
           go version
           git --version
 
+      - name: Configure pinned MSVC linker and SDK for restricted Cargo commands
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $install = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$install -or $LASTEXITCODE -ne 0) { throw 'MSVC install not found' }
+          $vcvars = Join-Path $install 'VC/Auxiliary/Build/vcvars64.bat'
+          $metadata = & cmd.exe /d /s /c "`"`"$vcvars`" >nul && set`""
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to resolve the runner MSVC toolchain' }
+          $resolved = @{}
+          foreach ($row in $metadata) {
+            $kv = $row -split '=', 2
+            if ($kv.Count -eq 2 -and $kv[0] -in @('LIB','LIBPATH','INCLUDE','VCToolsInstallDir')) {
+              $resolved[$kv[0]] = $kv[1]
+            }
+          }
+          foreach ($key in @('LIB','LIBPATH','INCLUDE','VCToolsInstallDir')) {
+            if (!$resolved[$key]) { throw "Missing MSVC prerequisite $key" }
+          }
+          $linker = Join-Path $resolved['VCToolsInstallDir'] 'bin/Hostx64/x64/link.exe'
+          if (!(Test-Path -LiteralPath $linker)) { throw 'MSVC linker missing' }
+          $cargoHome = Join-Path $env:USERPROFILE '.cargo'
+          $config = Join-Path $cargoHome 'config.toml'
+          if ((Test-Path $config) -or (Test-Path (Join-Path $cargoHome 'config'))) {
+            throw 'Unexpected existing Cargo config; refusing to overwrite'
+          }
+          $quote = { param($v) ConvertTo-Json -Compress -InputObject ([string]$v) }
+          $configLines = @('[target.x86_64-pc-windows-msvc]', "linker = $(& $quote $linker)", '', '[env]')
+          foreach ($key in @('LIB','LIBPATH','INCLUDE')) {
+            $configLines += "$key = { value = $(& $quote $resolved[$key]), force = true }"
+          }
+          Set-Content -LiteralPath $config -Value $configLines -Encoding utf8
+          Write-Host 'Resolved the MSVC linker and SDK paths in runner-local Cargo config; no repository or policy changes.'
+
       - name: Build exact before and after POLIS binaries
         shell: bash
         run: |
