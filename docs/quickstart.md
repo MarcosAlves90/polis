@@ -7,6 +7,9 @@ for a different checkout. The [V6 specification](../spec/POLIS-SPEC-v6.md) is no
 
 ## Choose the workflow
 
+If you are deciding what the agent can safely do before picking a command,
+use the [agent routing guide](workflows/agent-routing.md).
+
 - **Local coding agent:** you or the agent already has the target checkout. Use a
   locked Change Contract, the required Red/Green proof, and
   [`polis workspace validate`](workflows/local-agent-workspace.md). Do not build a

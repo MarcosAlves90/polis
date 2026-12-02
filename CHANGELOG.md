@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Document how coding agents select POLIS discovery, local validation, or artifact handoff without treating proof as approval. Include reproducible routing evaluation fixtures; no new CLI commands or client configuration changes.
 - Add optional `--jobs 1..16` to `polis preflight` and `polis apply` for independent, explicitly parallel-safe project gates. Both commands remain serial by default and independently execute the same required proof and checks.
 - Add optional `polis spec check` for authoring and validating [pre-contract specifications](docs/pre-contract-specifications.md) offline, without a Git checkout or Project Policy. Ready checks validate requirement traceability, blocking questions, and declared checks against independent fixtures. Separate digests support manual adoption into the existing Change Contract workflow; planning results are not implementation proof.
 - Add explicit `--stream-output` live validation events to `polis gates`, `polis workspace validate`, and `polis build`: bounded sanitized stdout/stderr chunks, real stage transitions, and immediate gate results are written to stderr as `polis-live-v1` JSON Lines with `--format json`, or as `POLIS STAGE:`/`POLIS LIVE:`/`POLIS RESULT:` text lines otherwise. Final stdout results, evidence, manifests, and packages are unchanged.
