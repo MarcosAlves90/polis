@@ -44,8 +44,14 @@ type Options struct {
 	AllowMissingBaselineProof bool
 	CommitMode                CommitMode
 	ConfirmCommit             CommitConfirmation
-	OnGateStart               func(spec.GatePolicy)
-	OnGateComplete            func(spec.GatePolicy, policyexec.Outcome, int64)
+	// If supplied, both paths are required. Every invocation authenticates its own archive.
+	SignaturePath  string
+	TrustedKeyPath string
+	// Presentation hooks between authentication, structure verification, and repository validation.
+	OnVerifyArchive   func()
+	OnArchiveVerified func()
+	OnGateStart       func(spec.GatePolicy)
+	OnGateComplete    func(spec.GatePolicy, policyexec.Outcome, int64)
 }
 
 type baselineAssessment struct {
