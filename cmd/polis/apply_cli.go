@@ -12,7 +12,6 @@ import (
 	"unicode"
 
 	"github.com/MarcosAlves90/polis/v6/internal/packageapply"
-	"github.com/MarcosAlves90/polis/v6/internal/packageverify"
 	"github.com/MarcosAlves90/polis/v6/internal/policyexec"
 	"golang.org/x/term"
 )
@@ -35,26 +34,26 @@ func runApply(args []string, out, errOut io.Writer) int {
 		return exitUsage
 	}
 	writeProgress(errOut, opts.format, "verify the detached artifact signature when configured", "apply must authenticate the exact artifact bytes before any consumer validation or repository mutation")
-	if err := verifyDetached(opts.artifact, opts.signaturePath, opts.trustedKey); err != nil {
-		return writeFailure(errOut, opts.format, applyLabel, exitInvalidArtifact, err)
-	}
-	writeProgress(errOut, opts.format, "verify the delivery artifact", "apply must reject an invalid package before checking or changing the target repository")
-	if _, err := packageverify.Verify(opts.artifact); err != nil {
-		return writeFailure(errOut, opts.format, applyLabel, exitInvalidArtifact, err)
-	}
-	writeProgress(errOut, opts.format, "validate and apply the artifact transactionally", "the target tree may be changed only after baseline, scope, and consumer gate checks succeed")
 	result, err := packageapply.ApplyWithOptions(context.Background(), opts.artifact, opts.repo, packageapply.Options{
 		Jobs:                      opts.jobs,
 		BaselineMode:              opts.baselineMode,
 		AllowMissingBaselineProof: opts.allowMissingBaselineProof,
 		CommitMode:                opts.commitMode,
+		SignaturePath:             opts.signaturePath,
+		TrustedKeyPath:            opts.trustedKey,
+		OnVerifyArchive: func() {
+			writeProgress(errOut, opts.format, "verify the delivery artifact", "apply must reject an invalid package before checking or changing the target repository")
+		},
+		OnArchiveVerified: func() {
+			writeProgress(errOut, opts.format, "validate and apply the artifact transactionally", "the target tree may be changed only after baseline, scope, and consumer gate checks succeed")
+		},
 		ConfirmCommit: func(message, targetTree string) (bool, error) {
 			return confirmArtifactCommit(os.Stdin, errOut, message, targetTree, stdinIsTerminal(os.Stdin))
 		},
 		OnGateStart: gateStartProgress(errOut, opts.format), OnGateComplete: gateCompleteProgress(errOut, opts.format),
 	})
 	if err != nil {
-		return writeFailure(errOut, opts.format, applyLabel, applyExitCode(err), err)
+		return writeConsumerFailure(errOut, opts.format, applyLabel, applyExitCode(err), err)
 	}
 	writeApplySuccess(out, opts.format, result)
 	return exitPass
@@ -104,6 +103,14 @@ func parseApplyCLIOptions(args []string, errOut io.Writer) (applyCLIOptions, boo
 		trustedKey:                *trustedKey,
 		artifact:                  fs.Arg(0),
 	}, true
+}
+
+func writeConsumerFailure(out io.Writer, format, label string, code int, err error) int {
+	var archiveErr *packageapply.ArchiveError
+	if errors.As(err, &archiveErr) {
+		return writeFailure(out, format, label, exitInvalidArtifact, archiveErr.Unwrap())
+	}
+	return writeFailure(out, format, label, code, err)
 }
 
 func applyExitCode(err error) int {

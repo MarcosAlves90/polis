@@ -131,21 +131,23 @@ func runPreflight(args []string, out, errOut io.Writer) int {
 	}
 	artifact := fs.Arg(0)
 	writeProgress(errOut, *format, "verify the detached artifact signature when configured", "consumer preflight must authenticate the artifact before evaluating it against the target repository")
-	if err := verifyDetached(artifact, *signaturePath, *trustedKey); err != nil {
-		return writeFailure(errOut, *format, preflightLabel, exitInvalidArtifact, err)
-	}
-	writeProgress(errOut, *format, "verify the delivery artifact", "preflight must start from a structurally valid package with trustworthy producer evidence")
-	if _, err := packageverify.Verify(artifact); err != nil {
-		return writeFailure(errOut, *format, preflightLabel, exitInvalidArtifact, err)
-	}
-	writeProgress(errOut, *format, "validate the artifact against the target repository", "consumer baseline compatibility, change scope, and required gates must pass before apply is allowed")
-	result, err := packageapply.PreflightWithOptions(context.Background(), artifact, *repo, packageapply.Options{Jobs: *jobs, BaselineMode: baselineMode, AllowMissingBaselineProof: *allowMissingBaselineProof, OnGateStart: gateStartProgress(errOut, *format), OnGateComplete: gateCompleteProgress(errOut, *format)})
+	result, err := packageapply.PreflightWithOptions(context.Background(), artifact, *repo, packageapply.Options{
+		Jobs: *jobs, BaselineMode: baselineMode, AllowMissingBaselineProof: *allowMissingBaselineProof,
+		SignaturePath: *signaturePath, TrustedKeyPath: *trustedKey,
+		OnVerifyArchive: func() {
+			writeProgress(errOut, *format, "verify the delivery artifact", "preflight must start from a structurally valid package with trustworthy producer evidence")
+		},
+		OnArchiveVerified: func() {
+			writeProgress(errOut, *format, "validate the artifact against the target repository", "consumer baseline compatibility, change scope, and required gates must pass before apply is allowed")
+		},
+		OnGateStart: gateStartProgress(errOut, *format), OnGateComplete: gateCompleteProgress(errOut, *format),
+	})
 	if err != nil {
 		code := exitValidationFailed
 		if errors.Is(err, packageapply.ErrBaselineMismatch) {
 			code = exitBaselineMismatch
 		}
-		return writeFailure(errOut, *format, preflightLabel, code, err)
+		return writeConsumerFailure(errOut, *format, preflightLabel, code, err)
 	}
 	if *format == "json" {
 		payload := map[string]any{"status": "PASS", "safe_to_apply": true, "project": result.Project, "change": result.Change, "target_tree": result.TargetTree, "validation_level": result.ValidationLevel, "enabled_gates": result.EnabledGates, "disabled_gates": result.DisabledGates, "producer_deferred_gates": result.ProducerDeferredGates, "outstanding_deferred_gates": result.OutstandingDeferredGates, "consumer_validation_required": result.ConsumerValidationRequired, "consumer_validation_status": result.ConsumerValidationStatus, "consumer_gate_statuses": result.ConsumerGateStatuses}

@@ -76,9 +76,9 @@ func ApplyWithOptions(ctx context.Context, artifact, repoPath string, opts Optio
 		return Result{}, err
 	}
 	opts.CommitMode = commitMode
-	pkg, err := packageverify.Load(artifact)
+	pkg, err := loadConsumerArchive(artifact, opts)
 	if err != nil {
-		return Result{}, fmt.Errorf("verify package: %w", err)
+		return Result{}, err
 	}
 	if _, err := policyplan.Compile(pkg.Policy); err != nil {
 		return Result{}, fmt.Errorf("validate packaged Project Policy before apply: %w", err)
@@ -221,9 +221,9 @@ func PreflightWithOptions(ctx context.Context, artifact, repoPath string, opts O
 	if err != nil {
 		return Result{}, err
 	}
-	pkg, err := packageverify.Load(artifact)
+	pkg, err := loadConsumerArchive(artifact, opts)
 	if err != nil {
-		return Result{}, fmt.Errorf("verify package: %w", err)
+		return Result{}, err
 	}
 	if _, err := policyplan.Compile(pkg.Policy); err != nil {
 		return Result{}, fmt.Errorf("validate packaged Project Policy before preflight: %w", err)

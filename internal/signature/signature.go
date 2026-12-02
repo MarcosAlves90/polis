@@ -95,6 +95,35 @@ func VerifyFile(artifactPath, signaturePath, publicKeyPath string) error {
 	if err != nil {
 		return err
 	}
+	return verifyDigest(digest, signaturePath, publicKeyPath)
+}
+
+// ReadVerifiedArtifact returns a bounded snapshot of the exact bytes covered by
+// the detached signature. Consumers must parse these bytes, not reopen the path.
+func ReadVerifiedArtifact(path, signaturePath, publicKeyPath string) ([]byte, error) {
+	f, size, err := openArtifact(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw := make([]byte, size)
+	if _, err := io.ReadFull(f, raw); err != nil {
+		return nil, fmt.Errorf("read artifact snapshot: %w", err)
+	}
+	var extra [1]byte
+	if _, err := io.ReadFull(f, extra[:]); !errors.Is(err, io.EOF) {
+		if err != nil {
+			return nil, fmt.Errorf("finish artifact snapshot: %w", err)
+		}
+		return nil, errors.New("artifact grew while reading its snapshot")
+	}
+	if err := verifyDigest(sha256.Sum256(raw), signaturePath, publicKeyPath); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+func verifyDigest(digest [sha256.Size]byte, signaturePath, publicKeyPath string) error {
 	doc, err := loadDocument(signaturePath)
 	if err != nil {
 		return err
@@ -131,21 +160,11 @@ func VerifyFile(artifactPath, signaturePath, publicKeyPath string) error {
 
 func fileDigest(path string) ([sha256.Size]byte, error) {
 	var zero [sha256.Size]byte
-	f, err := os.Open(path)
+	f, _, err := openArtifact(path)
 	if err != nil {
-		return zero, fmt.Errorf("open artifact: %w", err)
+		return zero, err
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return zero, fmt.Errorf("stat artifact: %w", err)
-	}
-	if !info.Mode().IsRegular() {
-		return zero, errors.New("artifact must be a regular file")
-	}
-	if info.Size() > maxArtifactBytes {
-		return zero, errors.New("artifact exceeds signature maximum size")
-	}
 	h := sha256.New()
 	if _, err := io.Copy(h, io.LimitReader(f, maxArtifactBytes+1)); err != nil {
 		return zero, fmt.Errorf("hash artifact: %w", err)
@@ -153,6 +172,27 @@ func fileDigest(path string) ([sha256.Size]byte, error) {
 	var out [sha256.Size]byte
 	copy(out[:], h.Sum(nil))
 	return out, nil
+}
+
+func openArtifact(path string) (*os.File, int64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, 0, fmt.Errorf("open artifact: %w", err)
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, 0, fmt.Errorf("stat artifact: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, 0, errors.New("artifact must be a regular file")
+	}
+	if info.Size() > maxArtifactBytes {
+		_ = f.Close()
+		return nil, 0, errors.New("artifact exceeds signature maximum size")
+	}
+	return f, info.Size(), nil
 }
 
 func loadDocument(path string) (Document, error) {
