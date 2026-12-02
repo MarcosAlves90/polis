@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/MarcosAlves90/polis/v6/internal/devstart"
@@ -103,8 +104,69 @@ func lockedApplyFixtureContractWithMessage(t *testing.T, repo string, commitMess
 	return locked
 }
 
+var defaultApplyArtifact struct {
+	once    sync.Once
+	fixture commitArtifactFixture
+}
+
+// These consumer cases exercise the same policy, locked contract and payload.
+// Build the real producer artifact once, then give each test independent Git
+// and artifact files. The consumer still performs its full strict revalidation.
 func repoWithArtifact(t *testing.T) (repo, artifact, target string) {
-	return repoWithPolicyArtifact(t, policyBytes(t))
+	t.Helper()
+	defaultApplyArtifact.once.Do(func() {
+		source, archive, tree := repoWithPolicyArtifact(t, policyBytes(t))
+		cache := filepath.Join(commitArtifactFixtureRoot, "default-apply")
+		if err := os.Mkdir(cache, 0o700); err != nil {
+			t.Fatalf("create default apply fixture cache: %v", err)
+		}
+		base := filepath.Join(cache, "repo")
+		git(t, source, "clone", "--quiet", "--no-hardlinks", source, base)
+		saved := filepath.Join(cache, "artifact.polis")
+		copyApplyFixtureArtifact(t, archive, saved)
+		defaultApplyArtifact.fixture = commitArtifactFixture{repo: base, artifact: saved, target: tree}
+	})
+	saved := defaultApplyArtifact.fixture
+	if saved.repo == "" {
+		t.Fatal("default apply fixture initialization failed")
+	}
+	repo = filepath.Join(t.TempDir(), "repo")
+	git(t, saved.repo, "clone", "--quiet", "--no-hardlinks", saved.repo, repo)
+	git(t, repo, "remote", "remove", "origin")
+	artifact = filepath.Join(t.TempDir(), "artifact.polis")
+	copyApplyFixtureArtifact(t, saved.artifact, artifact)
+	return repo, artifact, saved.target
+}
+
+func copyApplyFixtureArtifact(t *testing.T, source, destination string) {
+	t.Helper()
+	raw, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatalf("read apply fixture artifact: %v", err)
+	}
+	if err := os.WriteFile(destination, raw, 0o600); err != nil {
+		t.Fatalf("copy apply fixture artifact: %v", err)
+	}
+}
+
+func TestDefaultApplyArtifactFixturesAreIndependent(t *testing.T) {
+	firstRepo, firstArtifact, firstTree := repoWithArtifact(t)
+	secondRepo, secondArtifact, secondTree := repoWithArtifact(t)
+	if firstTree != secondTree || git(t, firstRepo, "rev-parse", "HEAD") != git(t, secondRepo, "rev-parse", "HEAD") {
+		t.Fatal("default consumers do not share the same locked baseline and target")
+	}
+	if err := os.Remove(firstArtifact); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(firstRepo, "app.txt"), []byte("changed locally"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := git(t, secondRepo, "status", "--porcelain"); got != "" {
+		t.Fatalf("second consumer affected by modification to first: %q", got)
+	}
+	if _, err := packageverify.Verify(secondArtifact); err != nil {
+		t.Fatalf("second artifact affected by removal of first: %v", err)
+	}
 }
 
 type commitArtifactFixture struct {

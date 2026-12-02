@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Add `polis status` retention readiness states (`empty`, `incomplete`, `stale`, `ambiguous`, `complete`) with evidence paths and corrective actions, kept separate from the operational workflow state.
 
 ### Changed
+- Reuse the identical producer fixture across consumer apply tests, keeping independent Git repositories, artifact copies, and full consumer revalidation.
 - Verify the delivery archive once per `polis preflight` or `polis apply` invocation. With a detached signature, verify and consume the same bounded snapshot; apply still performs fresh verification and consumer checks.
 - Streamline repository CI: run Linux functional tests once with project-wide coverage, keep the independent race and quality checks, smoke-test the native binaries already built, and split the complete Windows package suite into parallel shards under the same aggregate check.
 
