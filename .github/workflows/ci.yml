@@ -1,9 +1,15 @@
 name: POLIS benchmark GitRex
-run-name: GitRex locked replay ${{ inputs.replicates }} iteration(s) per variant
+run-name: GitRex ${{ inputs.workload }} replay ${{ inputs.replicates }} iteration(s) per variant
 
 on:
   workflow_dispatch:
     inputs:
+      workload:
+        description: 'Strict POLIS replay or independent GitRex CI control'
+        type: choice
+        required: true
+        options: ['strict', 'ordinary']
+        default: 'strict'
       platform:
         description: "Operating systems to run"
         type: choice
@@ -31,6 +37,7 @@ env:
 
 jobs:
   strict-consumer:
+    if: inputs.workload == 'strict'
     name: strict GitRex (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
@@ -95,3 +102,77 @@ jobs:
             --after "$RUNNER_TEMP/p49-bin/after$binary_suffix" \
             --rust 1.96.0 --llvm-cov 0.8.7 --work "$RUNNER_TEMP/p49-replay" \
             --replicates "$REPLICATES"
+
+  ordinary-ci-control:
+    if: inputs.workload == 'ordinary'
+    name: ordinary GitRex (${{ matrix.os }}, ${{ matrix.role }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, role: quality}
+          - {os: macos-15, role: quality}
+          - {os: windows-2025, role: quality}
+          - {os: ubuntu-24.04, role: coverage}
+    steps:
+      - name: Checkout pinned downstream revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: MarcosAlves90/gitrex
+          ref: c631be035b8fef6e3660bcc3bec732f401c8fbc3
+          persist-credentials: false
+      - name: Install pinned Rust and record runner identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = c631be035b8fef6e3660bcc3bec732f401c8fbc3
+          rustup toolchain install 1.96.0 --profile minimal --component rustfmt --component clippy --component llvm-tools-preview
+          rustup default 1.96.0
+          rustc --version
+          cargo --version
+          git --version
+          printf 'runner_image=%s %s\n' "${ImageOS:-missing}" "${ImageVersion:-missing}"
+      - name: Install pinned coverage tool outside measured steps
+        if: matrix.role == 'coverage'
+        shell: bash
+        run: cargo install cargo-llvm-cov --version 0.8.7 --locked
+      - name: Initialize private Cargo cache and target
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/gitrex-cargo-home" "$RUNNER_TEMP/gitrex-cargo-target"
+          printf 'CARGO_HOME=%s\nCARGO_TARGET_DIR=%s\n' "$RUNNER_TEMP/gitrex-cargo-home" "$RUNNER_TEMP/gitrex-cargo-target" >> "$GITHUB_ENV"
+      - name: Cold / Formatting
+        if: matrix.role == 'quality'
+        shell: bash
+        run: cargo fmt --all -- --check
+      - name: Cold / Clippy
+        if: matrix.role == 'quality'
+        shell: bash
+        run: cargo clippy --all-targets --all-features --locked -- -D warnings
+      - name: Cold / Tests
+        if: matrix.role == 'quality'
+        shell: bash
+        run: cargo test --all --locked
+      - name: Cold / Coverage
+        if: matrix.role == 'coverage'
+        shell: bash
+        run: cargo llvm-cov --all-features --workspace --locked --fail-under-lines 90
+      - name: Warm / Formatting
+        if: matrix.role == 'quality'
+        shell: bash
+        run: cargo fmt --all -- --check
+      - name: Warm / Clippy
+        if: matrix.role == 'quality'
+        shell: bash
+        run: cargo clippy --all-targets --all-features --locked -- -D warnings
+      - name: Warm / Tests
+        if: matrix.role == 'quality'
+        shell: bash
+        run: cargo test --all --locked
+      - name: Warm / Coverage
+        if: matrix.role == 'coverage'
+        shell: bash
+        run: cargo llvm-cov --all-features --workspace --locked --fail-under-lines 90
