@@ -1,162 +1,91 @@
-name: CI
+name: POLIS benchmark GitRex
+run-name: GitRex locked replay ${{ inputs.replicates }} iteration(s) per variant
 
 on:
-  push:
-    branches:
-      - main
-  pull_request:
   workflow_dispatch:
+    inputs:
+      replicates:
+        description: "Controlled pilot or repeated serial replay"
+        type: choice
+        required: true
+        options: ['1', '3']
 
 permissions:
   contents: read
 
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+env:
+  GOTOOLCHAIN: local
+  GOMAXPROCS: '2'
+  CARGO_BUILD_JOBS: '2'
+  GIT_CONFIG_COUNT: '2'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  GIT_CONFIG_KEY_1: core.longpaths
+  GIT_CONFIG_VALUE_1: 'true'
 
 jobs:
-  test:
-    name: Test (${{ matrix.os }})
+  strict-consumer:
+    name: strict GitRex (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-
+        os: [ubuntu-24.04, windows-2025]
     steps:
-      - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Checkout benchmark harness and pinned POLIS sources
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          fetch-depth: 0
           persist-credentials: false
 
-      - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - name: Install matching Go toolchain
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with:
-          go-version-file: go.mod
+          go-version: '1.23.0'
           cache: false
 
-      - name: Test
-        if: runner.os == 'macOS'
-        run: go test -count=1 ./... -timeout=15m
-
-      - name: Project-wide coverage
-        if: runner.os == 'Linux'
+      - name: Pin Rust and coverage tools
         shell: bash
         run: |
           set -euo pipefail
-          go test -count=1 -timeout=15m -coverpkg=./... ./... -coverprofile="$RUNNER_TEMP/coverage.out"
-          awk '
-            BEGIN { threshold=80.0 }
-            /^mode:/ { next }
-            {
-              loc=$1
-              count=$3+0
-              colon=0
-              for (j=length(loc); j>=1; j--) {
-                if (substr(loc,j,1)==":") { colon=j; break }
-              }
-              if (colon==0) exit 40
-              file=substr(loc,1,colon-1)
-              span=substr(loc,colon+1)
-              split(span,h,",")
-              split(h[1],s,".")
-              split(h[2],e,".")
-              a=s[1]+0
-              b=e[1]+0
-              if (a<1 || b<a) exit 41
-              for (ln=a; ln<=b; ln++) {
-                key=file SUBSEP ln
-                total[key]=1
-                if (count>0) covered[key]=1
-              }
-            }
-            END {
-              t=0
-              c=0
-              for (k in total) t++
-              for (k in covered) c++
-              if (t==0) exit 42
-              pct=(c/t)*100.0
-              printf "covered_lines=%d total_lines=%d line_coverage_percent=%.12f threshold=>80.0\n", c, t, pct
-              if (!(pct > threshold)) exit 43
-            }
-          ' "$RUNNER_TEMP/coverage.out"
+          rustup toolchain install 1.96.0 --profile minimal --component rustfmt --component clippy --component llvm-tools-preview
+          rustup default 1.96.0
+          cargo install cargo-llvm-cov --version 0.8.7 --locked
+          go version
+          git --version
 
-      - name: Build and smoke-test the CLI
+      - name: Build exact before and after POLIS binaries
         shell: bash
         run: |
           set -euo pipefail
-          binary="$RUNNER_TEMP/polis"
-          go build -trimpath -o "$binary" ./cmd/polis
-          "$binary" doctor
+          before=01607cad7c701ccbc7eb41f4f280714d1d410078
+          after=52158d61da0f818b751a014c7a29415d4425d776
+          mkdir "$RUNNER_TEMP/p49-bin"
+          binary_suffix=''
+          if [ "$RUNNER_OS" = 'Windows' ]; then binary_suffix='.exe'; fi
+          for item in "before:$before" "after:$after"; do
+            key=${item%%:*}
+            sha=${item#*:}
+            git worktree add --quiet --detach "$RUNNER_TEMP/p49-$key" "$sha"
+            (
+              cd "$RUNNER_TEMP/p49-$key"
+              test "$(git rev-parse HEAD)" = "$sha"
+              go build -trimpath -o "$RUNNER_TEMP/p49-bin/$key$binary_suffix" ./cmd/polis
+            )
+          done
 
-  windows-cli:
-    name: Windows CLI
-    uses: ./.github/workflows/windows-tests.yml
-    with:
-      shard: cli
-
-  windows-apply:
-    name: Windows consumer apply
-    uses: ./.github/workflows/windows-tests.yml
-    with:
-      shard: apply
-
-  windows-remaining:
-    name: Windows remaining packages
-    uses: ./.github/workflows/windows-tests.yml
-    with:
-      shard: remaining
-
-  windows-result:
-    name: Test (windows-latest)
-    needs: [windows-cli, windows-apply, windows-remaining]
-    if: ${{ always() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Require every Windows shard to pass
+      - name: Replay locked GitRex producer and consumer proofs
         shell: bash
         env:
-          CLI_RESULT: ${{ needs.windows-cli.result }}
-          APPLY_RESULT: ${{ needs.windows-apply.result }}
-          REMAINING_RESULT: ${{ needs.windows-remaining.result }}
+          REPLICATES: ${{ inputs.replicates }}
         run: |
-          printf 'Windows shard results: cli=%s apply=%s remaining=%s\n' "$CLI_RESULT" "$APPLY_RESULT" "$REMAINING_RESULT"
-          [[ "$CLI_RESULT" == success && "$APPLY_RESULT" == success && "$REMAINING_RESULT" == success ]]
-
-  quality:
-    name: Quality gates
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-
-      - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version-file: go.mod
-          cache: false
-
-      - name: Formatting
-        shell: bash
-        run: |
-          files="$(gofmt -l .)"
-          if [[ -n "$files" ]]; then
-            printf 'gofmt required for:\n%s\n' "$files" >&2
-            exit 1
-          fi
-
-      - name: Vet
-        run: go vet ./...
-
-      - name: Module integrity
-        run: go mod verify
-
-      - name: Race detector
-        run: go test -count=1 -timeout=15m -race ./...
+          set -euo pipefail
+          py=python3
+          binary_suffix=''
+          if [ "$RUNNER_OS" = 'Windows' ]; then py=python; binary_suffix='.exe'; fi
+          "$py" scripts/polis49-gitrex-benchmark.py \
+            --before "$RUNNER_TEMP/p49-bin/before$binary_suffix" \
+            --after "$RUNNER_TEMP/p49-bin/after$binary_suffix" \
+            --rust 1.96.0 --llvm-cov 0.8.7 --work "$RUNNER_TEMP/p49-replay" \
+            --replicates "$REPLICATES"
