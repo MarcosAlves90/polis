@@ -31,7 +31,7 @@ jobs:
   test:
     name: Native Windows tests
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 45
 
     steps:
       - name: Checkout
@@ -111,6 +111,34 @@ jobs:
                   or manifest.read_text(encoding="utf-8") != e["CACHE_KEY"]):
               raise SystemExit("missing exact benchmark seed")
           subprocess.run(["go", "clean", "-testcache"], check=True)
+
+      - name: Prime cache / Test Windows packages
+        if: inputs.cache_mode == 'local-warm'
+        shell: bash
+        env:
+          WINDOWS_SHARD: ${{ inputs.shard }}
+        run: |
+          set -euo pipefail
+          selected="$(bash scripts/ci-windows-packages.sh "$WINDOWS_SHARD")"
+          packages=()
+          while IFS= read -r pkg; do packages+=("$pkg"); done <<< "$selected"
+          printf 'Windows shard %s: %s package(s)\n' "$WINDOWS_SHARD" "${#packages[@]}"
+          printf '  %s\n' "${packages[@]}"
+          go test -count=1 -timeout=15m "${packages[@]}"
+
+      - name: Prime cache / Build and smoke-test the Windows CLI
+        if: inputs.cache_mode == 'local-warm' && (inputs.shard == 'remaining')
+        shell: pwsh
+        run: |
+          $binary = Join-Path $env:RUNNER_TEMP 'polis.exe'
+          go build -trimpath -o $binary ./cmd/polis
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $binary doctor
+          exit $LASTEXITCODE
+
+      - name: Discard priming test verdicts
+        if: inputs.cache_mode == 'local-warm'
+        run: go clean -testcache
 
       - name: Test Windows packages
         shell: bash

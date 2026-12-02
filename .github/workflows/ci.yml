@@ -13,7 +13,7 @@ on:
         description: 'Cache condition; seed is cold trial 1'
         required: true
         type: choice
-        options: ['seed', 'cold', 'warm']
+        options: ['seed', 'cold', 'warm', 'local-warm']
       trial:
         description: 'Interleaved trial number'
         required: true
@@ -31,7 +31,7 @@ jobs:
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -115,6 +115,66 @@ jobs:
                   or manifest.read_text(encoding="utf-8") != e["CACHE_KEY"]):
               raise SystemExit("missing exact benchmark seed")
           subprocess.run(["go", "clean", "-testcache"], check=True)
+
+      - name: Prime cache / Test
+        if: inputs.cache_mode == 'local-warm' && (runner.os == 'macOS')
+        run: go test -count=1 ./... -timeout=15m
+
+      - name: Prime cache / Project-wide coverage
+        if: inputs.cache_mode == 'local-warm' && (runner.os == 'Linux')
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -count=1 -timeout=15m -coverpkg=./... ./... -coverprofile="$RUNNER_TEMP/coverage.out"
+          awk '
+            BEGIN { threshold=80.0 }
+            /^mode:/ { next }
+            {
+              loc=$1
+              count=$3+0
+              colon=0
+              for (j=length(loc); j>=1; j--) {
+                if (substr(loc,j,1)==":") { colon=j; break }
+              }
+              if (colon==0) exit 40
+              file=substr(loc,1,colon-1)
+              span=substr(loc,colon+1)
+              split(span,h,",")
+              split(h[1],s,".")
+              split(h[2],e,".")
+              a=s[1]+0
+              b=e[1]+0
+              if (a<1 || b<a) exit 41
+              for (ln=a; ln<=b; ln++) {
+                key=file SUBSEP ln
+                total[key]=1
+                if (count>0) covered[key]=1
+              }
+            }
+            END {
+              t=0
+              c=0
+              for (k in total) t++
+              for (k in covered) c++
+              if (t==0) exit 42
+              pct=(c/t)*100.0
+              printf "covered_lines=%d total_lines=%d line_coverage_percent=%.12f threshold=>80.0\n", c, t, pct
+              if (!(pct > threshold)) exit 43
+            }
+          ' "$RUNNER_TEMP/coverage.out"
+
+      - name: Prime cache / Build and smoke-test the CLI
+        if: inputs.cache_mode == 'local-warm'
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary="$RUNNER_TEMP/polis"
+          go build -trimpath -o "$binary" ./cmd/polis
+          "$binary" doctor
+
+      - name: Discard priming test verdicts
+        if: inputs.cache_mode == 'local-warm'
+        run: go clean -testcache
 
       - name: Test
         if: runner.os == 'macOS'
@@ -236,7 +296,7 @@ jobs:
   quality:
     name: Quality gates
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 50
 
     steps:
       - name: Checkout
@@ -316,6 +376,32 @@ jobs:
                   or manifest.read_text(encoding="utf-8") != e["CACHE_KEY"]):
               raise SystemExit("missing exact benchmark seed")
           subprocess.run(["go", "clean", "-testcache"], check=True)
+
+      - name: Prime cache / Formatting
+        if: inputs.cache_mode == 'local-warm'
+        shell: bash
+        run: |
+          files="$(gofmt -l .)"
+          if [[ -n "$files" ]]; then
+            printf 'gofmt required for:\n%s\n' "$files" >&2
+            exit 1
+          fi
+
+      - name: Prime cache / Vet
+        if: inputs.cache_mode == 'local-warm'
+        run: go vet ./...
+
+      - name: Prime cache / Module integrity
+        if: inputs.cache_mode == 'local-warm'
+        run: go mod verify
+
+      - name: Prime cache / Race detector
+        if: inputs.cache_mode == 'local-warm'
+        run: go test -count=1 -timeout=15m -race ./...
+
+      - name: Discard priming test verdicts
+        if: inputs.cache_mode == 'local-warm'
+        run: go clean -testcache
 
       - name: Formatting
         shell: bash
