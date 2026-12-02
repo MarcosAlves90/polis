@@ -67,7 +67,7 @@ jobs:
               raise SystemExit(f"wrong Go toolchain: {go}")
           os_image, image_version = e.get("ImageOS", ""), e.get("ImageVersion", "")
           role, mode, trial = (e[x] for x in ("BENCH_ROLE", "BENCH_MODE", "BENCH_TRIAL"))
-          if mode not in ("seed", "cold", "warm") or trial not in ("1", "2", "3") or (mode == "seed" and trial != "1"):
+          if mode not in ("seed", "cold", "warm", "local-warm") or trial not in ("1", "2", "3") or (mode == "seed" and trial != "1"):
               raise SystemExit("unexpected benchmark mode/trial")
           parts = ("polis49", "polis49-20261202-a", e["RUNNER_OS"], e["RUNNER_ARCH"], os_image,
                    image_version, "go1.23.0", "p2", sha, role)
