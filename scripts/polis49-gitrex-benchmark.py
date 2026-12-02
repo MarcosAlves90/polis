@@ -69,6 +69,32 @@ def stage(directory, command, repo, label, *, want_json=True, timeout=5400):
     elapsed = round(time.perf_counter() - t, 3)
     event(stage=label, outcome="OK" if p.returncode == 0 else "FAIL",
           exit=p.returncode, seconds=elapsed)
+    if p.returncode != 0:
+        stderr = (log_dir / f"{name}.stderr").read_text(encoding="utf-8", errors="replace")
+        for line in reversed(stderr.splitlines()):
+            try:
+                payload = json.loads(line)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(payload, dict) or payload.get("status") != "FAIL":
+                continue
+            diagnostic = payload.get("diagnostic") or {}
+            safe = {k: v for k, v in diagnostic.items() if k in
+                    ("code", "category", "observed_cause", "stage") and isinstance(v, str)
+                    and re.fullmatch(r"[A-Za-z0-9_ -]{1,70}", v)}
+            error = payload.get("error", "")
+            safe["oracle"] = next((key for key, phrase in (
+                ("wrong_exit", "regression baseline exit code"),
+                ("missing_expected_marker", "regression baseline output missing token"),
+                ("blocked_prerequisite", "regression prerequisite blocked"),
+                ("scope", "Red probe scope"),
+                ("git_apply", "regression probe apply"),
+            ) if phrase in error), "other")
+            vals = re.search(r"regression baseline exit code (-?\d+), want (-?\d+)", error)
+            if vals:
+                safe.update(actual_exit=int(vals[1]), expected_exit=int(vals[2]))
+            event(stage=label, diagnostic=safe)
+            break
     require(p.returncode == 0, f"{label}: exit {p.returncode}; inspect local diagnostic logs")
     if not want_json:
         return None
@@ -169,8 +195,33 @@ def run(args):
     require(state(producer) == clean, "start or plan unexpectedly changed producer")
     git(producer, "apply", "--check", str(files["historical_red"]))
     git(producer, "apply", str(files["historical_red"]))
-    execute(afterbin, "producer.capture-red", producer, "capture-red", *args_repo,
-            *lock, *plan, "--out", files["red"], *json_flag)
+    try:
+        execute(afterbin, "producer.capture-red", producer, "capture-red", *args_repo,
+                *lock, *plan, "--out", files["red"], *json_flag)
+    except RuntimeError:
+        # The direct probe is diagnostic only; it cannot accept Red or continue the replay.
+        spec = json.loads(files["draft"].read_bytes())["regression"]
+        command = spec["command"]
+        allowed = {key.upper() for key in command["environment"]["pass"]}
+        env = {key: value for key, value in os.environ.items() if key.upper() in allowed}
+        try:
+            p = subprocess.run(command["argv"], cwd=producer, env=env,
+                               capture_output=True, timeout=command["timeout_seconds"])
+            out = (p.stdout + b"\n" + p.stderr).decode("utf-8", "replace").lower()
+            categories = [key for key, phrases in {
+                "missing_linker": ("link.exe not found", "linker \`link.exe\` not found"),
+                "missing_toolchain": ("no default toolchain", "toolchain is not installed"),
+                "registry_network": ("failed to download", "could not resolve host", "failed to get"),
+                "filesystem_path": ("os error 206", "filename or extension is too long"),
+                "cargo_profile": ("failed to load manifest",),
+                "test_failed": ("test result: failed.",),
+                "compiler_failed": ("could not compile",),
+            }.items() if any(phrase in out for phrase in phrases)]
+            event(stage="diagnose.direct-red", exit=p.returncode, categories=categories,
+                  expected_marker=all(t.lower() in out for t in spec["baseline_output_contains"]))
+        except (OSError, subprocess.TimeoutExpired) as e:
+            event(stage="diagnose.direct-red", outcome=type(e).__name__)
+        raise
     git(producer, "apply", "--reverse", str(files["historical_red"]))
     require(state(producer) == clean, "captured Red or reversing probe changed producer")
     git(producer, "apply", "--check", str(files["delta"]))

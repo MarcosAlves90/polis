@@ -4,6 +4,12 @@ run-name: GitRex locked replay ${{ inputs.replicates }} iteration(s) per variant
 on:
   workflow_dispatch:
     inputs:
+      platform:
+        description: "Operating systems to run"
+        type: choice
+        required: true
+        options: ['both', 'windows', 'linux']
+        default: 'both'
       replicates:
         description: "Controlled pilot or repeated serial replay"
         type: choice
@@ -31,7 +37,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025]
+        os: ${{ fromJSON(inputs.platform == 'both' && '["ubuntu-24.04","windows-2025"]' || (inputs.platform == 'windows' && '["windows-2025"]' || '["ubuntu-24.04"]')) }}
     steps:
       - name: Checkout benchmark harness and pinned POLIS sources
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
