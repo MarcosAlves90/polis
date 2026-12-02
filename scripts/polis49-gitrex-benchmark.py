@@ -217,6 +217,9 @@ def run(args):
                 "test_failed": ("test result: failed.",),
                 "compiler_failed": ("could not compile",),
             }.items() if any(phrase in out for phrase in phrases)]
+            rust_codes = sorted(set(re.findall(r"\berror\[(e[0-9]{4})\]", out)))[:16]
+            linker_codes = sorted(set(re.findall(r"\b(?:lnk[0-9]{4}|fatal error c[0-9]{4})\b", out)))[:16]
+            event(stage="diagnose.compiler-codes", rust=rust_codes, linker=linker_codes)
             event(stage="diagnose.direct-red", exit=p.returncode, categories=categories,
                   expected_marker=all(t.lower() in out for t in spec["baseline_output_contains"]))
         except (OSError, subprocess.TimeoutExpired) as e:
