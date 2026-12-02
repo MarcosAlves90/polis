@@ -205,23 +205,44 @@ def run(args):
         allowed = {key.upper() for key in command["environment"]["pass"]}
         env = {key: value for key, value in os.environ.items() if key.upper() in allowed}
         try:
-            p = subprocess.run(command["argv"], cwd=producer, env=env,
-                               capture_output=True, timeout=command["timeout_seconds"])
-            out = (p.stdout + b"\n" + p.stderr).decode("utf-8", "replace").lower()
-            categories = [key for key, phrases in {
-                "missing_linker": ("link.exe not found", "linker \`link.exe\` not found"),
-                "missing_toolchain": ("no default toolchain", "toolchain is not installed"),
-                "registry_network": ("failed to download", "could not resolve host", "failed to get"),
-                "filesystem_path": ("os error 206", "filename or extension is too long"),
-                "cargo_profile": ("failed to load manifest",),
-                "test_failed": ("test result: failed.",),
-                "compiler_failed": ("could not compile",),
-            }.items() if any(phrase in out for phrase in phrases)]
-            rust_codes = sorted(set(re.findall(r"\berror\[(e[0-9]{4})\]", out)))[:16]
-            linker_codes = sorted(set(re.findall(r"\b(?:lnk[0-9]{4}|fatal error c[0-9]{4})\b", out)))[:16]
-            event(stage="diagnose.compiler-codes", rust=rust_codes, linker=linker_codes)
-            event(stage="diagnose.direct-red", exit=p.returncode, categories=categories,
-                  expected_marker=all(t.lower() in out for t in spec["baseline_output_contains"]))
+            for kind, probe_env in (("policy", env), ("runner", os.environ.copy())):
+                # Run in separate empty output directories to avoid a failed cold run
+                # priming the second probe. Diagnostic only, never proof.
+                argv = [*command["argv"]]
+                boundary = argv.index("--")
+                argv[boundary:boundary] = ["--message-format=json", "--target-dir",
+                                           str(work / ("diagnostic-" + kind))]
+                p = subprocess.run(argv, cwd=producer, env=probe_env,
+                                   capture_output=True, timeout=min(command["timeout_seconds"], 300))
+                raw_stdout = p.stdout.decode("utf-8", "replace")
+                stderr = p.stderr.decode("utf-8", "replace")
+                out = (raw_stdout + "\n" + stderr).lower()
+                candidates = []
+                for line in raw_stdout.splitlines():
+                    try:
+                        msg = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(msg, dict) and msg.get("reason") == "compiler-message":
+                        detail = msg.get("message", {})
+                        if detail.get("level") == "error":
+                            candidates.append(detail.get("message", ""))
+                candidates += [line for line in stderr.splitlines() if line.startswith("error:")]
+                # Generic diagnostic templates only: no raw environment or commands.
+                phrases = (
+                    "access is denied", "permission denied", "cannot find the path",
+                    "cannot find the file", "filename or extension is too long",
+                    "link.exe", "linking with", "could not execute process", "never executed",
+                    "build command", "rustc exited", "could not compile", "failed to download",
+                    "failed to load", "failed to create", "unsupported", "panicked",
+                    "the system cannot find", "invalid argument", "cannot execute", "dll",
+                )
+                reasons = sorted({phrase for phrase in phrases
+                                  if any(phrase in line.lower() for line in candidates)})
+                codes = sorted(set(re.findall(r"\b(?:e[0-9]{4}|lnk[0-9]{4}|(?:os|system) error [0-9]{1,5})\b", out)))[:16]
+                event(stage="diagnose.red-environment", environment=kind, exit=p.returncode,
+                      reasons=reasons, codes=codes,
+                      expected_marker=all(t.lower() in out for t in spec["baseline_output_contains"]))
         except (OSError, subprocess.TimeoutExpired) as e:
             event(stage="diagnose.direct-red", outcome=type(e).__name__)
         raise
