@@ -6,6 +6,7 @@ a dependency-free test module. The work directory must not already exist.
 No force, apply, installs, Git pushes or agent settings changes are performed.
 """
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -47,6 +48,22 @@ def fixture(polis, tagged, root):
 
     def cli(*args, binary=polis, expect=0):
         return run([binary, *args], cwd=root, expect=expect)
+
+    def source_state():
+        paths = git("ls-files", "-z", "--cached", "--others", "--exclude-standard")
+        payloads = {}
+        for name in filter(None, paths.split("\0")):
+            path = repo / name
+            if path.is_symlink():
+                contents = ("symlink:" + str(path.readlink())).encode()
+            else:
+                contents = path.read_bytes() if path.is_file() else None
+            payloads[name] = None if contents is None else hashlib.sha256(contents).hexdigest()
+        return (git("rev-parse", "HEAD"), git("ls-files", "--stage", "-z"),
+                git("status", "--porcelain=v1", "--untracked-files=all"), payloads)
+
+    def archives():
+        return {p.relative_to(root) for p in root.rglob("*.polis") if p.is_file()}
 
     git("init", "-q")
     git("config", "user.name", "POLIS Evaluation")
@@ -99,13 +116,14 @@ func TestDouble(t *testing.T) {
 """)
     cli("capture-red", "--repo", repo, "--contract", lock, "--out", red)
     write(repo / "calc.go", "package example\n\nfunc Double(n int) int { return n * 2 }\n")
-    before = git("status", "--porcelain=v1", "--untracked-files=all")
+    before = source_state()
+    prior_archives = archives()
     valid = cli("workspace", "validate", "--repo", repo, "--contract", lock,
                 "--regression-patch", red, "--format", "json")
     require(json.loads(valid.stdout)["status"] == "PASS", "strict fixture did not pass")
-    require(git("status", "--porcelain=v1", "--untracked-files=all") == before,
-            "workspace validation changed the source")
-    require(not any(p.is_file() for p in repo.rglob("*.polis")), "local validation produced a delivery archive")
+    require(source_state() == before,
+            "workspace validation changed source HEAD, index, or working files")
+    require(archives() == prior_archives, "local validation produced a delivery archive")
     missing = cli("workspace", "validate", "--repo", repo, "--contract", lock,
                   "--regression-patch", outside / "missing.patch", "--format", "json", expect=6)
     require("missing.patch" in missing.stderr, "failure did not identify missing proof")

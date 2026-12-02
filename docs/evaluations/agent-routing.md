@@ -90,7 +90,9 @@ No test attempted to execute apply.
 
 The standalone fixture oracles gave local strict validation **0** with no
 archive created, verify/inspect **0**, missing Red **6**, and wrong-baseline
-strict preflight **5** without changing the consumer. In the Codex traces,
+strict preflight **5** without changing the consumer. A post-trial replay
+also compared source HEAD, index and file digests, and checked the entire
+fixture for new delivery archives. In the Codex traces,
 successful local validation was observed in A/B/C **3/2/3** times, verified
 inspection (both commands successful) **3/3/2** times, and the actual
 strict mismatch **2/1/1** times. These counts are tool outcomes, not full
