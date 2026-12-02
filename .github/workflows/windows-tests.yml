@@ -7,14 +7,30 @@ on:
         description: Windows package partition to execute
         required: true
         type: string
+      variant:
+        description: 'Source revision'
+        required: true
+        type: string
+      cache_mode:
+        description: 'Cache condition; seed is cold trial 1'
+        required: true
+        type: string
+      trial:
+        description: 'Interleaved trial number'
+        required: true
+        type: string
 
 permissions:
   contents: read
 
+env:
+  GOTOOLCHAIN: local
+  GOMAXPROCS: '2'
+
 jobs:
   test:
     name: Native Windows tests
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 20
 
     steps:
@@ -22,12 +38,79 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          ref: ${{ inputs.variant == 'before' && '90f33e8414d20a9a1b763be28d3d59bf30dfdd57' || '52158d61da0f818b751a014c7a29415d4425d776' }}
 
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version-file: go.mod
+          go-version: '1.23.0'
           cache: false
+
+      - name: Benchmark identity and private caches
+        id: bench
+        shell: python
+        env:
+          EXPECTED_SHA: ${{ inputs.variant == 'before' && '90f33e8414d20a9a1b763be28d3d59bf30dfdd57' || '52158d61da0f818b751a014c7a29415d4425d776' }}
+          BENCH_ROLE: windows-${{ inputs.shard }}
+          BENCH_MODE: ${{ inputs.cache_mode }}
+          BENCH_TRIAL: ${{ inputs.trial }}
+        run: |
+          import json, os, pathlib, platform, re, subprocess
+          e = os.environ
+          def output(*argv):
+              return subprocess.check_output(argv, text=True).strip()
+          sha = output("git", "rev-parse", "HEAD")
+          if sha != e["EXPECTED_SHA"]:
+              raise SystemExit(f"wrong checkout: {sha}")
+          go = output("go", "version")
+          if go.split()[2] != "go1.23.0":
+              raise SystemExit(f"wrong Go toolchain: {go}")
+          os_image, image_version = e.get("ImageOS", ""), e.get("ImageVersion", "")
+          role, mode, trial = (e[x] for x in ("BENCH_ROLE", "BENCH_MODE", "BENCH_TRIAL"))
+          if mode not in ("seed", "cold", "warm") or trial not in ("1", "2", "3") or (mode == "seed" and trial != "1"):
+              raise SystemExit("unexpected benchmark mode/trial")
+          parts = ("polis49", "polis49-20261202-a", e["RUNNER_OS"], e["RUNNER_ARCH"], os_image,
+                   image_version, "go1.23.0", "p2", sha, role)
+          if not all(re.fullmatch(r"[A-Za-z0-9._-]+", p) for p in parts):
+              raise SystemExit(f"invalid or missing runner/cache identity: {parts!r}")
+          key = "-".join(parts)
+          root = pathlib.Path(e["RUNNER_TEMP"]) / "polis49-private-cache"
+          root.mkdir()
+          build, mod = root / "build", root / "mod"
+          build.mkdir()
+          mod.mkdir()
+          with open(e["GITHUB_ENV"], "a", encoding="utf-8") as f:
+              f.write(f"GOCACHE={build}\nGOMODCACHE={mod}\n")
+          with open(e["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"key={key}\nroot={root}\n")
+          print(json.dumps(dict(cache_key=key, mode=mode, trial=trial, go=go,
+                                git=output("git", "--version"), platform=platform.platform(),
+                                logical_cpus=os.cpu_count(), gomaxprocs=e["GOMAXPROCS"])))
+
+      - name: Restore benchmark seed cache
+        if: inputs.cache_mode == 'warm'
+        id: bench_restore
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ${{ steps.bench.outputs.root }}
+          key: ${{ steps.bench.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Require exact seed and discard cached test verdicts
+        if: inputs.cache_mode == 'warm'
+        shell: python
+        env:
+          CACHE_HIT: ${{ steps.bench_restore.outputs.cache-hit }}
+          CACHE_KEY: ${{ steps.bench.outputs.key }}
+          CACHE_ROOT: ${{ steps.bench.outputs.root }}
+        run: |
+          import os, pathlib, subprocess
+          e = os.environ
+          manifest = pathlib.Path(e["CACHE_ROOT"]) / "seed.manifest"
+          if (e["CACHE_HIT"] != "true" or not manifest.is_file()
+                  or manifest.read_text(encoding="utf-8") != e["CACHE_KEY"]):
+              raise SystemExit("missing exact benchmark seed")
+          subprocess.run(["go", "clean", "-testcache"], check=True)
 
       - name: Test Windows packages
         shell: bash
@@ -51,3 +134,21 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $binary doctor
           exit $LASTEXITCODE
+
+      - name: Write benchmark seed manifest
+        if: inputs.cache_mode == 'seed'
+        shell: python
+        env:
+          CACHE_KEY: ${{ steps.bench.outputs.key }}
+          CACHE_ROOT: ${{ steps.bench.outputs.root }}
+        run: |
+          import os, pathlib
+          (pathlib.Path(os.environ["CACHE_ROOT"]) / "seed.manifest").write_text(
+              os.environ["CACHE_KEY"], encoding="utf-8")
+
+      - name: Save cold sample as benchmark seed
+        if: inputs.cache_mode == 'seed'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ${{ steps.bench.outputs.root }}
+          key: ${{ steps.bench.outputs.key }}
