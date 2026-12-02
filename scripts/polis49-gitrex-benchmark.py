@@ -93,6 +93,21 @@ def stage(directory, command, repo, label, *, want_json=True, timeout=5400):
             vals = re.search(r"regression baseline exit code (-?\d+), want (-?\d+)", error)
             if vals:
                 safe.update(actual_exit=int(vals[1]), expected_exit=int(vals[2]))
+            known_gates = {"test.complete", "coverage", "lint", "regression", "behavior", "affected"}
+            safe["gate_statuses"] = {k: v for k, v in (diagnostic.get("gate_statuses") or {}).items()
+                                     if k in known_gates and v in ("PASS", "FAIL", "BLOCKED", "EXCLUDED", "NOT_APPLICABLE")}
+            reasons = ("no such file", "no coverage", "failed to merge", "failed to write",
+                       "failed to create", "failed to parse", "link.exe", "linking with",
+                       "is outside", "filtered", "not covered", "could not compile",
+                       "permission denied", "failed to open", "timed out", "missing executable",
+                       "could not find", "not found", "unknown key", "failed to run")
+            for command in diagnostic.get("commands") or []:
+                if not isinstance(command, dict) or command.get("gate") not in known_gates:
+                    continue
+                combined = " ".join(str(command.get(k, "")) for k in
+                                    ("stderr_context", "stdout_context", "prerequisite")).lower()
+                event(stage=label, failed_gate=command["gate"], exit=command.get("exit_code"),
+                      reasons=[r for r in reasons if r in combined], timed_out=command.get("timed_out", False))
             event(stage=label, diagnostic=safe)
             break
     require(p.returncode == 0, f"{label}: exit {p.returncode}; inspect local diagnostic logs")
@@ -286,7 +301,7 @@ def run(args):
                 for operation in ("preflight", "apply"):
                     target = work / f"cargo-{variant}-{operation}"
                     require(not target.exists(), "private Cargo target unexpectedly exists")
-                    cfg = (native_config or "") + "\n[build]\njobs = 2\ntarget-dir = " + json.dumps(target.as_posix()) + "\n"
+                    cfg = (native_config or "") + "\n[build]\njobs = 2\nbuild-dir = " + json.dumps(target.as_posix()) + "\n"
                     config.parent.mkdir(parents=True, exist_ok=True)
                     config.write_text(cfg, encoding="utf-8")
                     for condition in ("cold", "warm"):
@@ -321,7 +336,7 @@ def run(args):
             else:
                 config.write_text(native_config, encoding="utf-8")
         event(result="PASS", total_harness_seconds=round(time.perf_counter() - start, 3),
-              caveat="cold and warm Cargo target, shared dependency registry prefilled by real producer")
+              caveat="cold and warm Cargo intermediate build cache, shared dependency registry prefilled by real producer")
         return
     reference = {}
     order = ["before", "after"] if args.replicates == 1 else [

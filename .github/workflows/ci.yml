@@ -83,7 +83,8 @@ jobs:
           $install = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if (!$install -or $LASTEXITCODE -ne 0) { throw 'MSVC install not found' }
           $vcvars = Join-Path $install 'VC/Auxiliary/Build/vcvars64.bat'
-          $metadata = & cmd.exe /d /s /c "`"`"$vcvars`" >nul && set`""
+          $commands = @('@echo off', ('call "{0}" >nul' -f $vcvars), 'if errorlevel 1 exit /b 91', 'set', 'exit /b 0')
+          $metadata = $commands | & cmd.exe /d /q
           if ($LASTEXITCODE -ne 0) { throw 'Failed to resolve the runner MSVC toolchain' }
           $resolved = @{}
           foreach ($row in $metadata) {
